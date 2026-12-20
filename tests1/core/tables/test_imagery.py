@@ -139,7 +139,7 @@ def _crops(tiles):
     return Crops.build(georef=[crop] * 3, parent_image_id=[1, 1, 3], parent_imagery=tiles)
 
 
-def test_disk_paths_of_windows_are_their_nearest_parent_file():
+def test_disk_paths_of_windows_are_the_highest_file_up_their_parents():
     sources = _sources()
     tiles = _tiles(sources)
     assert list(sources.get_disk_paths()) == ["ortho.tif"]
@@ -156,13 +156,68 @@ def test_an_image_on_disk_uses_its_own_file():
         parent_imagery=sources,
     )
     assert list(tiles.get_disk_paths()) == ["tile_0.tif", "ortho.tif", "tile_2.tif"]
-    crops = Crops.build(georef=[RASTER] * 2, parent_image_id=[2, 1], parent_imagery=tiles)
-    assert list(crops.get_disk_paths()) == ["tile_2.tif", "ortho.tif"]
 
 
-def test_a_window_without_a_parent_on_disk_has_no_path():
+def test_a_window_of_a_tile_on_disk_is_read_from_the_tile_s_source():
+    sources = _sources()
+    tiles = Tiles.build(
+        georef=[RASTER] * 2,
+        path=["tile_0.tif", None],
+        parent_image_id=0,
+        parent_imagery=sources,
+    )
+    crops = Crops.build(georef=[RASTER] * 2, parent_image_id=[0, 1], parent_imagery=tiles)
+    assert list(crops.get_disk_paths()) == ["ortho.tif"] * 2  # not tile_0.tif
+    assert list(tiles.select([0]).get_disk_paths()) == ["ortho.tif"]  # a copy of the tile too
+
+
+def test_a_window_of_a_tile_without_a_source_is_read_from_the_tile():
+    tiles = Tiles.build(georef=[RASTER] * 2, path=["tile_0.tif", "tile_1.tif"])
+    crops = Crops.build(georef=[RASTER] * 3, parent_image_id=[1, 1, 0], parent_imagery=tiles)
+    assert list(crops.get_disk_paths()) == ["tile_1.tif", "tile_1.tif", "tile_0.tif"]
+    # Two steps up: a copy of the crops still reads the tiles.
+    assert list(crops.select([2, 0]).get_disk_paths()) == ["tile_0.tif", "tile_1.tif"]
+
+
+def test_a_crop_on_disk_uses_its_own_file():
+    tiles = _tiles(_sources())
+    crops = Crops.build(
+        georef=[RASTER] * 2,
+        path=["crop_0.tif", None],
+        parent_image_id=[1, 3],
+        parent_imagery=tiles,
+    )
+    assert list(crops.get_disk_paths()) == ["crop_0.tif", "ortho.tif"]
+
+
+def test_a_tile_without_a_parent_among_tiles_that_have_one():
+    # The second tile has no parent, though the table has a parent table.
+    tiles = Tiles.build(
+        georef=[RASTER] * 2,
+        path=[None, "tile_1.tif"],
+        parent_image_id=[0, None],
+        parent_imagery=_sources(),
+    )
+    crops = Crops.build(georef=[RASTER] * 2, parent_image_id=[0, 1], parent_imagery=tiles)
+    assert list(crops.get_disk_paths()) == ["ortho.tif", "tile_1.tif"]
+
+
+def test_a_tile_on_disk_below_a_window_without_a_file_is_the_highest_file():
+    windows = Tiles.build(georef=[RASTER])  # no path, no parent
+    tiles = Tiles.build(
+        georef=[RASTER],
+        path="tile_0.tif",
+        parent_image_id=0,
+        parent_imagery=windows,
+    )
+    crops = Crops.build(georef=[RASTER], parent_image_id=0, parent_imagery=tiles)
+    assert list(crops.get_disk_paths()) == ["tile_0.tif"]
+
+
+def test_a_window_without_a_file_up_its_parents_has_no_path():
     windows = Tiles.build(georef=[RASTER])  # no path, no parent
     assert windows.get_disk_paths().isna().all()
+    assert windows.select([0]).get_disk_paths().isna().all()
 
 
 def test_get_ancestor():

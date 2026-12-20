@@ -29,7 +29,7 @@ class Imagery(Table):
     CRS for the whole table.
 
     An image is on disk (``path`` is its file) or a window of its parent image (``path`` is
-    empty, and its pixels are read from the nearest parent on disk). Its parent is in
+    empty, and its pixels are read from the highest file up its parents). Its parent is in
     ``parent_imagery``, through ``parent_image_id``: a tile's source, a crop's tile or source.
     Images without a parent (sources, or images read from a folder) are on disk.
 
@@ -164,14 +164,22 @@ class Imagery(Table):
         return schema
 
     def get_disk_paths(self) -> pd.Series:
-        """Return, for each image, the path of the file on disk its pixels are read from: its own
-        file, or recursively its nearest parent's that is on disk. The value is missing for an
-        image with no parent on disk."""
+        """Return, for each image, the path of the file on disk its pixels are read from. It is
+        the image's own file if it has one. Otherwise it is the highest file up its parents: the
+        source when there is one, otherwise the first tile that was saved to disk. So a crop of a
+        tile saved to disk is read from the tile's source, not from the saved tile. The value is
+        missing if no parent has a file."""
+        return self.df[Col.PATH].fillna(self.get_highest_paths())
+
+    def get_highest_paths(self) -> pd.Series:
+        """Return, for each image, the path of the highest file among the image and its parents:
+        the file of the last image that has one, going from parent to parent. The value is missing
+        if none of them has a file."""
         paths = self.df[Col.PATH]
         if self.parent_imagery is None:
             return paths
-        parent_paths = pd.Series(self.parent_imagery.get_disk_paths().to_numpy())
-        return paths.fillna(self.df[Col.PARENT_IMAGE_ID].map(parent_paths))
+        parent_paths = pd.Series(self.parent_imagery.get_highest_paths().to_numpy())
+        return self.df[Col.PARENT_IMAGE_ID].map(parent_paths).fillna(paths)
 
     def get_ancestor(self, ancestor_type: type["Imagery"]) -> "Imagery":
         """Return the nearest imagery table of ``ancestor_type`` (Sources, Tiles or Crops), going up
