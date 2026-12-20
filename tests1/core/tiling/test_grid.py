@@ -156,11 +156,27 @@ def test_the_same_ground_in_a_whole_number_of_pixels(rgb_raster, tmp_path):
     assert georef["width"] == 43 and georef["transform"][0] == pytest.approx(128 / 43)
 
 
+def test_the_grid_only_covers_the_main_source(rgb_raster, tmp_path):
+    # The second date reaches 100 m further left, and stops 100 m before the right edge.
+    shifted = _raster(tmp_path / "shifted.tif", x0=-100)
+    sources = Sources.from_paths([rgb_raster, shifted], timestamp=[0, 1])
+    tiles = grid_tiles(sources, tile_size=128, tile_overlap=0.5)
+    main, second = _tiles_of(tiles, 0), _tiles_of(tiles, 1)
+    # The main source's tiles are exactly its own grid: no window is added on the left.
+    alone = grid_tiles(Sources.from_paths(rgb_raster), tile_size=128, tile_overlap=0.5)
+    assert list(main[Col.GEOREF]) == list(alone.df[Col.GEOREF])
+    assert tiles.df.geometry.bounds.minx.min() == 0
+    # Every window has a tile on the main source.
+    assert set(main[Col.INSTANCE_ID]) == set(tiles.df[Col.INSTANCE_ID])
+    # The second date has tiles in the windows it reaches, and none in the last column.
+    assert sorted(set(second.geometry.bounds.minx)) == [0, 64, 128]
+
+
 def test_the_grid_is_extended_to_cover_every_source(rgb_raster, tmp_path):
     # The second date reaches 100 m further left, and stops 100 m before the right edge.
     shifted = _raster(tmp_path / "shifted.tif", x0=-100)
     sources = Sources.from_paths([rgb_raster, shifted], timestamp=[0, 1])
-    tiles = grid_tiles(sources, tile_size=128)
+    tiles = grid_tiles(sources, tile_size=128, cover_all_sources=True)
     main = _tiles_of(tiles, 0)
     # The main source's tiles are exactly its own grid.
     alone = grid_tiles(Sources.from_paths(rgb_raster), tile_size=128)
@@ -284,7 +300,8 @@ def test_overlapping_tiles_extended_to_the_left_add_main_source_tiles_along_that
     # source, which gets a tile there too.
     shifted = _raster(tmp_path / "shifted.tif", x0=-100)
     sources = Sources.from_paths([rgb_raster, shifted], timestamp=[0, 1])
-    main = _tiles_of(grid_tiles(sources, tile_size=128, tile_overlap=0.5), 0)
+    tiles = grid_tiles(sources, tile_size=128, tile_overlap=0.5, cover_all_sources=True)
+    main = _tiles_of(tiles, 0)
     alone = grid_tiles(Sources.from_paths(rgb_raster), tile_size=128, tile_overlap=0.5)
     assert sorted(set(main.geometry.bounds.minx)) == [-64, 0, 64, 128, 192]
     assert sorted(set(alone.df.geometry.bounds.minx)) == [0, 64, 128, 192]

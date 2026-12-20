@@ -161,28 +161,45 @@ def grid_tiles(
     main_source: int = 0,
     ground_resolution: float | Sequence[float] | None = None,
     scale_factor: float | None = None,
+    cover_all_sources: bool = False,
 ) -> Tiles:
-    """Return tiles of the sources of one place (dates or modalities of it), as windows of them,
-    every source cut along the same lines on the ground.
+    """Cut the sources of one place into tiles and return them. Every source (each date or
+    modality of the place) is cut along the same lines on the ground, so their tiles are aligned
+    geographically. The tiles are only windows into the source files: no pixel is read here. If
+    there are no sources, the table returned is empty.
 
-    - The pixel grid is the ``main_source`` resampled at ``ground_resolution`` or
-      ``scale_factor`` (see ``get_resampled_georef``).
-    - The tile windows are ``tile_size`` x ``tile_size`` pixels of the pixel grid, row after row
-      from its top-left corner, each overlapping its neighbours by ``tile_overlap`` of its size.
-      They cover every source; the last row and column reach past their edges. With overlapping
-      tiles, a source reaching past the main one's top or left edge adds tile windows along that
-      edge, which the main source gets tiles in too.
-    - Each tile window gives a tile on each source that covers it, all with the window's number
-      as their ``instance_id``, and their source's modality, timestamp and bands. The main
-      source's tiles are the tile windows themselves; another source's show the same ground at its
-      own resolution, or at ``ground_resolution`` (one value, or one per source), in a whole number
-      of pixels. Other sources are resampled when read, to line up with the main one.
+    The tile windows start at the main source's top-left corner and go row after row; the last
+    row and column can reach past its edges. They cover the main source only, so every tile
+    window has a tile on it (see ``cover_all_sources`` to cover the other sources too). Each tile
+    window gives one tile on every source it overlaps, and these tiles share the same
+    ``instance_id``. On another source, a tile shows the same ground at that source's own pixel
+    size, and it is resampled to line up with the main one when it is read.
 
-    Warns if a single ``ground_resolution`` makes some sources coarser and others finer. Raises a
-    ValueError if the tile windows can't be laid (a ``tile_size`` under 1, or a ``tile_overlap``
-    not moving them by a pixel at least), if ``main_source`` isn't one of the sources, if
-    ``scale_factor`` is given for several sources, or if ``ground_resolution`` has another number
-    of values than there are sources."""
+    - ``sources``: the rasters to tile.
+    - ``tile_size``: the width and height of a tile on the main source, in pixels.
+    - ``tile_overlap``: how much of a tile the next one also covers, from 0 to under 1 (0.5 is
+      half of it).
+    - ``main_source``: which source the tile windows are laid over, as its row number in
+      ``sources``.
+    - ``ground_resolution``: the pixel size wanted for the tiles, in metres. Give one value for
+      every source, or a list with one value per source. If None, each source keeps its own
+      pixel size.
+    - ``scale_factor``: only for a single source, in place of ``ground_resolution``. The source's
+      width and height are multiplied by it, so 0.5 gives pixels twice as large.
+    - ``cover_all_sources``: if True, tile windows are added wherever another source reaches
+      past the main one, so that every source is tiled entirely. By default, the parts of the
+      other sources that are outside the main source get no tiles.
+
+    Warns if a single ``ground_resolution`` makes some sources coarser and others finer.
+
+    Raises a ValueError if:
+
+    - ``tile_size`` is under 1;
+    - ``tile_overlap`` is negative, or so large that the next tile wouldn't start at least one
+      pixel further;
+    - ``main_source`` isn't a row of ``sources``;
+    - ``scale_factor`` is given for several sources, or together with ``ground_resolution``;
+    - ``ground_resolution`` is a list that doesn't have one value per source."""
     # check the tile windows and the resolutions
     step = int((1 - tile_overlap) * tile_size)
     if tile_size < 1 or tile_overlap < 0 or step < 1:
@@ -222,8 +239,12 @@ def grid_tiles(
     # source's original pixel size
     source_pixel_sizes = _tile_pixel_sizes(sources, source_footprints, ground_resolution)
 
-    # the tile windows over the extended pixel grid, so that every source is fully covered
-    tile_windows = _tile_windows(pixel_grid, source_footprints.union_all(), tile_size, step)
+    # the tile windows: over the main source only, or over every source if asked. In that second
+    # case, if another source reaches past the main one's top or left edge, tile windows are
+    # added there. When tiles overlap, the closest of these still cover a bit of the main source,
+    # so the main source gets a tile in them too
+    area = source_footprints.union_all() if cover_all_sources else source_footprints[main_source]
+    tile_windows = _tile_windows(pixel_grid, area, tile_size, step)
 
     # a tile per tile window and source covering it
     return _tiles_of_windows(
