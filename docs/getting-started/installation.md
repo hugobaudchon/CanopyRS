@@ -19,26 +19,20 @@ git clone https://github.com/hugobaudchon/CanopyRS.git
 cd CanopyRS
 ```
 
-**2. Create a conda environment with mamba**
+**2. Create a conda environment**
 
 ```bash
-conda create -n canopyrs -c conda-forge python=3.10 mamba
+conda create -n canopyrs python=3.10
 conda activate canopyrs
 ```
 
-**3. Install GDAL via mamba**
-
-```bash
-mamba install gdal=3.6.2 -c conda-forge
-```
-
-**4. Install PyTorch with CUDA 12.6 support**
+**3. Install PyTorch with CUDA 12.6 support**
 
 ```bash
 pip install torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cu126
 ```
 
-**5. Initialize submodules**
+**4. Initialize submodules**
 
 ```bash
 git submodule update --init --recursive
@@ -47,7 +41,7 @@ git submodule update --init --recursive
 This brings in `geodataset` (raster tiling, naming conventions, aggregation) and `detrex` (with
 `detectron2` nested inside it).
 
-**6. Install CanopyRS (core)**
+**5. Install CanopyRS (core)**
 
 ```bash
 python -m pip install -e ./geodataset
@@ -56,7 +50,7 @@ python -m pip install -e .
 
 Core alone runs the SAM 2 based pipelines, tilerizing, aggregation and benchmarks.
 
-**7. Install the optional frameworks you need**
+**6. Install the optional frameworks you need**
 
 Other models need their framework installed once, via the `canopyrs setup` command:
 
