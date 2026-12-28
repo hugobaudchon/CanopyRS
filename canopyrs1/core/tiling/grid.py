@@ -122,8 +122,8 @@ def _tiles_of_windows(
 ) -> Tiles:
     """Return a tile per tile window and source covering it, window after window: the window
     itself on the main source, the same ground on the others (see ``_same_ground_on_source``). Each
-    has the window's number as its ``instance_id``, and its source's modality, timestamp and
-    bands."""
+    has the window's number as its ``instance_id``, its source's file as its ``source_path``, and
+    its source's modality, timestamp and bands."""
     # the sources each tile window covers, window after window
     areas = [get_footprint(window) for window in tile_windows]
     pairs = list(zip(*get_overlaps(areas, footprints)))
@@ -137,11 +137,12 @@ def _tiles_of_windows(
         for w, s in pairs
     ]
 
-    # the tiles, with their source's modality, timestamp and bands
+    # the tiles, with their source's file, modality, timestamp and bands
     tile_sources = [s for _, s in pairs]
     per_tile = sources.df.iloc[tile_sources]
     return Tiles.build(
         georef=tile_georefs,
+        source_path=per_tile[Col.PATH].to_list(),
         parent_image_id=tile_sources,
         parent_imagery=sources,
         modality=per_tile[Col.MODALITY].to_list(),
@@ -172,8 +173,9 @@ def grid_tiles(
     row and column can reach past its edges. They cover the main source only, so every tile
     window has a tile on it (see ``cover_all_sources`` to cover the other sources too). Each tile
     window gives one tile on every source it overlaps, and these tiles share the same
-    ``instance_id``. On another source, a tile shows the same ground at that source's own pixel
-    size, and it is resampled to line up with the main one when it is read.
+    ``instance_id``. Each tile has its source's file as its ``source_path``. On another source,
+    a tile shows the same ground at that source's own pixel size, and it is resampled to line up
+    with the main one when it is read.
 
     - ``sources``: the rasters to tile.
     - ``tile_size``: the width and height of a tile on the main source, in pixels.

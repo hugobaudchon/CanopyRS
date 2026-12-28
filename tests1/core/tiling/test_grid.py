@@ -26,6 +26,7 @@ def test_a_grid_without_overlap(rgb_raster):
     assert all((g["width"], g["height"]) == (128, 128) for g in tiles.df[Col.GEOREF])
     assert tiles.parent_imagery is sources and list(tiles.df[Col.PARENT_IMAGE_ID]) == [0] * 4
     assert tiles.df[Col.PATH].isna().all()
+    assert list(tiles.df[Col.SOURCE_PATH]) == [str(rgb_raster)] * 4
     assert list(tiles.get_disk_paths()) == [str(rgb_raster)] * 4
 
 
@@ -129,6 +130,7 @@ def test_two_dates_share_the_grid(rgb_raster, tmp_path):
     assert list(tiles.df[Col.PARENT_IMAGE_ID]) == [0, 1] * 4
     assert list(tiles.df[Col.INSTANCE_ID]) == [0, 0, 1, 1, 2, 2, 3, 3]
     assert list(tiles.df[Col.TIMESTAMP]) == [0, 1] * 4
+    assert list(tiles.df[Col.SOURCE_PATH]) == [str(rgb_raster), str(later)] * 4
     # At the same resolution, both dates' tiles are the same window.
     first, second = _tiles_of(tiles, 0), _tiles_of(tiles, 1)
     for a, b in zip(first[Col.GEOREF], second[Col.GEOREF]):
