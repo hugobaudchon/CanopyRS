@@ -12,7 +12,6 @@ import numpy as np
 import pandas as pd
 import rasterio
 import shapely
-from shapely.affinity import translate
 
 from canopyrs1.core.constants import Col
 from canopyrs1.core.geometry.georef import Georef, crs_to_pixel, get_pixel_footprint, window_georef
@@ -80,17 +79,17 @@ def object_crops(
     min_intersection_ratio: float = 0.0,
 ) -> tuple[Crops, Objects]:
     """Cut one square crop around each object and return ``(crops, objects)``: the crops, and the
-    same objects moved onto them. The crops are only windows: no pixel is read here. If there are
+    same objects with their crop. The crops are only windows: no pixel is read here. If there are
     no objects, both tables are empty.
 
-    Each crop is centred on its object (on its largest part, if it has several). Its parent is
-    the image the object was found on, and its pixels are read from the highest file up that
-    image's parents (see ``Imagery.get_disk_paths``), so a crop can reach past the edges of a
-    tile. It has its image's modality, timestamp and bands, and its object's ``instance_id``, or
-    the object's number if the objects have no ``instance_id``.
+    Each crop is centred on its object (on its largest part, if it has several). It is cut from
+    the raster its object's image was cut from (that image's ``source_path``), or from the
+    image's own file if it has no such raster, so a crop can reach past the edges of a tile. It
+    has its image's modality, timestamp and bands, and its object's ``instance_id``, or the
+    object's number if the objects have no ``instance_id``.
 
-    Each returned object points to its crop, and to the object it came from. Its geometry stays
-    as it is if the objects are in a CRS; otherwise it is moved into its crop's pixels.
+    The returned objects are the same ones, with their geometry as it was, still on the image
+    they were found on. Each has its crop in ``crop_id``, and points to the object it came from.
 
     - ``objects``: the objects to cut crops around. Each one needs its image.
     - ``tile_size``: the width and height of a crop, in pixels. With ``variable_size``, it is the
@@ -112,7 +111,7 @@ def object_crops(
     - ``tile_size`` is missing or under 1 without ``variable_size``;
     - ``tile_size`` or ``min_tile_size`` is under 1, or ``pixel_buffer`` is negative, with
       ``variable_size``;
-    - an object has no image, or no file up its image's parents;
+    - an object has no image, or its image has neither a file nor a source file;
     - an object has an empty geometry;
     - both ``ground_resolution`` and ``scale_factor`` are given."""
     # check the sizes
@@ -134,10 +133,12 @@ def object_crops(
     image_ids = objects.df[Col.PARENT_IMAGE_ID].to_numpy().astype(int)
     images = imagery.df.iloc[image_ids]
 
-    # the file each object's crop will be read from
-    paths = imagery.get_highest_paths().iloc[image_ids].to_numpy()
+    # the file each object's crop is cut from: the raster its image was cut from, or else the
+    # image's own file
+    cut_from = imagery.df[Col.SOURCE_PATH].fillna(imagery.df[Col.PATH])
+    paths = cut_from.iloc[image_ids].to_numpy()
     if pd.isna(paths).any():
-        raise ValueError("Some objects have no file on disk up their image's parents")
+        raise ValueError("Some objects are on images with neither a file nor a source file")
 
     # the objects of each file, and of each CRS if the images of one file don't share theirs
     image_crss = [georef["crs"] for georef in images[Col.GEOREF]]
@@ -146,7 +147,6 @@ def object_crops(
         groups.setdefault(file_and_crs, []).append(object_id)
 
     georefs = [None] * len(objects)
-    in_crop_pixels = np.empty(len(objects), dtype=object)
     kept = np.ones(len(objects), dtype=bool)
     for (path, image_crs), object_ids in groups.items():
         # the pixel grid: the file's pixels at the requested resolution
@@ -167,13 +167,12 @@ def object_crops(
         if min_intersection_ratio > 0:
             kept[object_ids] = _share_inside(shapes, pixel_grid) >= min_intersection_ratio - 1e-9
 
-        # a square around each object, and the object in that square's pixels
+        # a square around each object
         squares = _crop_squares(shapes, tile_size, variable_size, pixel_buffer, min_tile_size)
-        for object_id, shape, (col_off, row_off, size) in zip(object_ids, shapes, squares):
+        for object_id, (col_off, row_off, size) in zip(object_ids, squares):
             georefs[object_id] = window_georef(
                 pixel_grid, col_off=col_off, row_off=row_off, width=size, height=size
             )
-            in_crop_pixels[object_id] = translate(shape, xoff=-col_off, yoff=-row_off)
 
     # the crops, one per object kept, in the objects' order
     kept_ids = np.flatnonzero(kept)
@@ -184,6 +183,7 @@ def object_crops(
         instance_ids = kept_ids
     crops = Crops.build(
         georef=[georefs[object_id] for object_id in kept_ids],
+        source_path=paths[kept_ids],
         parent_image_id=image_ids[kept_ids],
         parent_imagery=imagery,
         modality=kept_images[Col.MODALITY].to_list(),
@@ -194,13 +194,6 @@ def object_crops(
         },
     )
 
-    # the objects moved onto their crops. Objects in pixel coordinates are moved into their
-    # crop's pixels; objects in a CRS keep their geometry
-    geometry_in_crops = None if objects.has_crs else {Col.GEOMETRY: in_crop_pixels[kept_ids]}
-    cropped_objects = objects.select(
-        kept_ids,
-        columns=geometry_in_crops,
-        parent_image_id=np.arange(len(kept_ids)),
-        parent_imagery=crops,
-    )
+    # the same objects, each with its crop
+    cropped_objects = objects.select(kept_ids, crop_id=np.arange(len(kept_ids)), crops=crops)
     return crops, cropped_objects
