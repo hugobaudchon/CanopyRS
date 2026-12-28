@@ -180,6 +180,22 @@ def test_resampled_pixels_land_where_they_should(utm_blocks, settings):
             assert _check_block_colours(src, georef, pixels, margin=4) > 0
 
 
+@pytest.mark.parametrize("scale_factor", [0.5, 2])
+def test_resampled_pixels_outside_the_raster_are_empty(utm_blocks, scale_factor):
+    # No block is 0, so a pixel must be 0 exactly when it is outside the raster.
+    with rasterio.open(utm_blocks) as src:
+        resampled = get_resampled_georef(src, scale_factor=scale_factor)
+        width, height = resampled["width"], resampled["height"]
+        # past the top-left corner, then past the bottom-right corner
+        for col, row in [(-20, -10), (width - 44, height - 54)]:
+            georef = window_georef(resampled, col_off=col, row_off=row, width=64, height=64)
+            pixels = read_window(src, georef)
+            cols, rows = np.arange(col, col + 64), np.arange(row, row + 64)
+            inside = np.outer((rows >= 0) & (rows < height), (cols >= 0) & (cols < width))
+            assert (pixels[:, inside] > 0).all()
+            assert (pixels[:, ~inside] == 0).all()
+
+
 @pytest.mark.parametrize("ground_resolution", [0.25, 0.1, 0.05])
 def test_reprojected_pixels_land_where_they_should(lonlat_blocks, ground_resolution):
     with rasterio.open(lonlat_blocks) as src:

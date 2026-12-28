@@ -104,7 +104,7 @@ def read_window(
         )
 
     # otherwise resample (same CRS, another resolution)
-    return src.read(
+    pixels = src.read(
         bands,
         window=window,
         boundless=True,
@@ -112,6 +112,14 @@ def read_window(
         out_shape=(len(bands), georef["height"], georef["width"]),
         resampling=Resampling.bilinear,
     )
+
+    # resampling can spread the raster's edge one pixel outward, so empty the pixels whose centre
+    # (in the file's columns and rows) is outside the raster
+    cols = window.col_off + (np.arange(georef["width"]) + 0.5) * window.width / georef["width"]
+    rows = window.row_off + (np.arange(georef["height"]) + 0.5) * window.height / georef["height"]
+    pixels[:, :, (cols < 0) | (cols > src.width)] = fill
+    pixels[:, (rows < 0) | (rows > src.height), :] = fill
+    return pixels
 
 
 def get_alpha_band(src: DatasetReader) -> int | None:
