@@ -14,6 +14,7 @@ def test_column_names():
         "OBJECT_ID": "object_id",
         "PARENT_IMAGE_ID": "parent_image_id",
         "PARENT_OBJECT_ID": "parent_object_id",
+        "CROP_ID": "crop_id",
         "MODALITY": "modality",
         "TIMESTAMP": "timestamp",
         "INSTANCE_ID": "instance_id",

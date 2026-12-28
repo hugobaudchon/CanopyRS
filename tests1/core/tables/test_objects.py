@@ -411,6 +411,15 @@ def test_one_object_per_crop(tiles_dir):
     assert Need(Objects, links=("parent_imagery",), on=Crops).check(objects.schema()) == []
 
 
+def test_one_object_per_crop_has_it_as_its_crop(tiles_dir):
+    crops = Crops.from_image_dir(tiles_dir)
+    objects = Objects.from_imagery(crops)
+    assert objects.crops is crops and list(objects.df[Col.CROP_ID]) == [0, 1]
+    # Tiles aren't crops.
+    on_tiles = Objects.from_imagery(Tiles.from_image_dir(tiles_dir))
+    assert on_tiles.crops is None and Col.CROP_ID not in on_tiles.df.columns
+
+
 def test_one_object_per_tile_of_a_raster_without_a_crs():
     # Each box is in its own tile's pixels, not in the raster's frame the tile's footprint is in.
     raster = make_georef(
@@ -515,3 +524,72 @@ def test_select_pixel_objects_onto_images_with_another_georef():
         parent_imagery=windows,
     )
     assert _same(in_window.get_geometry_in_image_coords()[0], before)
+
+
+# =============================================================================
+# crops
+# =============================================================================
+
+
+def _boxes_with_crops():
+    """Return (tiles, crops, boxes): three boxes found on two tiles, each with its own crop."""
+    tiles, crops = _images(2), _images(3)
+    boxes = Objects.build(
+        geometry=[box(0, 0, 10, 10), box(5, 5, 20, 20), box(30, 30, 40, 40)],
+        geom_kind=GeomKind.BOX,
+        parent_image_id=[0, 0, 1],
+        parent_imagery=tiles,
+        crop_id=[2, 0, 1],
+        crops=crops,
+    )
+    return tiles, crops, boxes
+
+
+def test_objects_with_crops_stay_on_their_images():
+    tiles, crops, boxes = _boxes_with_crops()
+    assert boxes.crops is crops and list(boxes.df[Col.CROP_ID]) == [2, 0, 1]
+    assert boxes.parent_imagery is tiles and list(boxes.df[Col.PARENT_IMAGE_ID]) == [0, 0, 1]
+
+
+def test_objects_have_no_crops_until_some_are_cut():
+    _, boxes, _, _ = _history()
+    assert boxes.crops is None and not boxes.has_column(Col.CROP_ID)
+
+
+def test_a_crop_id_outside_the_crops():
+    with pytest.raises(ValueError, match="Objects.crop_id has ids outside its parent Images"):
+        Objects.build(
+            geometry=[box(0, 0, 1, 1)],
+            geom_kind=GeomKind.BOX,
+            crop_id=[3],
+            crops=_images(3),
+        )
+
+
+def test_crops_need_both_their_ids_and_their_table():
+    _, boxes, _, _ = _history()
+    for given in ({"crop_id": [0]}, {"crops": _images()}):
+        with pytest.raises(ValueError, match="Give both crop_id and crops, or neither"):
+            Objects.build(geometry=[box(0, 0, 1, 1)], geom_kind=GeomKind.BOX, **given)
+        with pytest.raises(ValueError, match="Give both crop_id and crops, or neither"):
+            boxes.select([0], **given)
+
+
+def test_selected_objects_keep_their_crops():
+    tiles, crops, boxes = _boxes_with_crops()
+    kept = boxes.select([2, 0])
+    assert kept.crops is crops and list(kept.df[Col.CROP_ID]) == [1, 2]
+    assert kept.parent_imagery is tiles and list(kept.df[Col.PARENT_IMAGE_ID]) == [1, 0]
+
+
+def test_select_objects_with_their_crops():
+    tiles, boxes, _, _ = _history()
+    crops = _images(3)
+    cropped = boxes.select([0, 1, 2], crop_id=[2, 0, 1], crops=crops)
+    assert cropped.crops is crops and list(cropped.df[Col.CROP_ID]) == [2, 0, 1]
+    # Still on the tiles they were found on.
+    assert cropped.parent_imagery is tiles and list(cropped.df[Col.PARENT_IMAGE_ID]) == [0, 0, 1]
+    assert Col.CROP_ID not in boxes.df.columns  # left as they were
+    # The new ids are checked against the crops.
+    with pytest.raises(ValueError, match="crop_id has ids outside its parent Images"):
+        boxes.select([0], crop_id=[5], crops=crops)

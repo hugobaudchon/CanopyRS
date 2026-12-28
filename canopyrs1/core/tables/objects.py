@@ -9,7 +9,7 @@ from canopyrs1.core.constants import Col, GeomKind
 from canopyrs1.core.geometry.georef import crs_to_pixel, get_pixel_footprint, pixel_to_crs
 from canopyrs1.core.geometry.shapes import infer_geom_kind
 from canopyrs1.core.tables.contracts import Schema
-from canopyrs1.core.tables.imagery import Imagery
+from canopyrs1.core.tables.imagery import Crops, Imagery
 from canopyrs1.core.tables.table import Table
 from canopyrs1.core.types import CRSLike, Geometries, PathLike
 
@@ -25,6 +25,9 @@ class Objects(Table):
     - ``parent_objects``: the objects table they were made from, through ``parent_object_id``
       (a mask's box, a kept box's detection). Following it back gives an object's history.
 
+    Once crops are cut around the objects (see ``object_crops``), each object also points to its
+    crop in ``crops``, through ``crop_id``. The objects stay on the image they were found on.
+
     A column, or the imagery, that these objects don't have is looked for recursively in their
     history (see ``get_column`` and ``get_parent_imagery``): a late step can read a score made
     several steps before.
@@ -37,15 +40,19 @@ class Objects(Table):
         df: gpd.GeoDataFrame,
         parent_imagery: Imagery | None = None,
         parent_objects: "Objects | None" = None,
+        crops: Crops | None = None,
     ):
         """Wrap ``df``, which must have the ``geom_kind``, ``parent_image_id`` and
-        ``parent_object_id`` columns (``build`` writes them all). Raises a ValueError if a kind
-        isn't one of GeomKind's, or if a parent id is outside its parent table."""
+        ``parent_object_id`` columns (``build`` writes them all), and the ``crop_id`` column if
+        ``crops`` is given. Raises a ValueError if a kind isn't one of GeomKind's, or if a parent
+        id or a crop id is outside its table."""
         super().__init__(df)
         self.parent_imagery = parent_imagery
         self.parent_objects = parent_objects
+        self.crops = crops
         self._check_parent_ids(Col.PARENT_IMAGE_ID, parent_imagery)
         self._check_parent_ids(Col.PARENT_OBJECT_ID, parent_objects)
+        self._check_parent_ids(Col.CROP_ID, crops)
         unknown = set(df[Col.GEOM_KIND].dropna()) - GeomKind.ALL
         if unknown:
             raise ValueError(
@@ -63,24 +70,29 @@ class Objects(Table):
         parent_imagery: Imagery | None = None,
         parent_object_id: int | Sequence[int] | None = None,
         parent_objects: "Objects | None" = None,
+        crop_id: int | Sequence[int] | None = None,
+        crops: Crops | None = None,
         columns: dict[str, object] | None = None,
     ) -> "Objects":
         """Return objects built from their ``geometry`` (in ``crs``, or in pixel coordinates if
-        None) and ``geom_kind``, with their parent ids and parent tables. ``columns`` holds any
-        other column, by its Col name: ``{Col.DETECTOR_SCORE: scores}``. ``geom_kind``, the parent
-        ids and each column can be one value for every object, or one per object."""
-        df = gpd.GeoDataFrame(
-            {
-                Col.GEOMETRY: list(geometry),
-                Col.GEOM_KIND: geom_kind,
-                Col.PARENT_IMAGE_ID: parent_image_id,
-                Col.PARENT_OBJECT_ID: parent_object_id,
-                **(columns or {}),
-            },
-            geometry=Col.GEOMETRY,
-            crs=crs,
-        )
-        return cls(df, parent_imagery=parent_imagery, parent_objects=parent_objects)
+        None) and ``geom_kind``, with their parent ids and parent tables, and, if crops were cut
+        around them, their ``crop_id`` and ``crops`` table. ``columns`` holds any other column, by
+        its Col name: ``{Col.DETECTOR_SCORE: scores}``. ``geom_kind``, the ids and each column can
+        be one value for every object, or one per object. Raises a ValueError if only one of
+        ``crop_id`` and ``crops`` is given."""
+        if (crop_id is None) != (crops is None):
+            raise ValueError("Give both crop_id and crops, or neither")
+        data = {
+            Col.GEOMETRY: list(geometry),
+            Col.GEOM_KIND: geom_kind,
+            Col.PARENT_IMAGE_ID: parent_image_id,
+            Col.PARENT_OBJECT_ID: parent_object_id,
+            **(columns or {}),
+        }
+        if crops is not None:
+            data[Col.CROP_ID] = crop_id
+        df = gpd.GeoDataFrame(data, geometry=Col.GEOMETRY, crs=crs)
+        return cls(df, parent_imagery=parent_imagery, parent_objects=parent_objects, crops=crops)
 
     @classmethod
     def from_file(
@@ -130,12 +142,16 @@ class Objects(Table):
     def from_imagery(cls, imagery: Imagery) -> "Objects":
         """Return an objects table with one box per image of ``imagery``, covering the whole image,
         in its pixel coordinates. A folder of crops becomes the objects the classifier reads them
-        for, one per crop."""
+        for, one per crop: each crop is then also its object's crop (``crop_id``)."""
+        image_ids = imagery.df[Col.IMAGE_ID].to_numpy()
+        is_crops = isinstance(imagery, Crops)
         return cls.build(
             geometry=[get_pixel_footprint(georef) for georef in imagery.df[Col.GEOREF]],
             geom_kind=GeomKind.BOX,
-            parent_image_id=imagery.df[Col.IMAGE_ID].to_numpy(),
+            parent_image_id=image_ids,
             parent_imagery=imagery,
+            crop_id=image_ids if is_crops else None,
+            crops=imagery if is_crops else None,
         )
 
     def get_column(self, column: str) -> pd.Series:
@@ -173,6 +189,8 @@ class Objects(Table):
         columns: dict[str, object] | None = None,
         parent_image_id: int | Sequence[int] | None = None,
         parent_imagery: Imagery | None = None,
+        crop_id: int | Sequence[int] | None = None,
+        crops: Crops | None = None,
     ) -> "Objects":
         """Return a table holding the objects ``object_ids`` of this one, each pointing to the
         object it came from (its ``parent_object_id``). ``columns`` sets other columns, by Col
@@ -180,17 +198,28 @@ class Objects(Table):
 
         They stay on their images, unless ``parent_image_id`` and ``parent_imagery`` put them on
         others, as in ``build``: their geometry must then be in a CRS, or in the new images'
-        pixels. Raises a ValueError if only one of the two is given."""
+        pixels. They keep their crops, unless ``crop_id`` and ``crops`` give them new ones.
+        Raises a ValueError if only one of ``parent_image_id`` and ``parent_imagery``, or only one
+        of ``crop_id`` and ``crops``, is given."""
         if (parent_image_id is None) != (parent_imagery is None):
             raise ValueError("Give both parent_image_id and parent_imagery, or neither")
+        if (crop_id is None) != (crops is None):
+            raise ValueError("Give both crop_id and crops, or neither")
         rows = self._select_rows(object_ids, columns)
         rows[Col.PARENT_OBJECT_ID] = list(object_ids)
 
-        # if assigning the objects to new images, for example new tiles
-        if parent_imagery is not None:
+        # the objects' images: the same ones, or new ones (new tiles, for example)
+        if parent_imagery is None:
+            parent_imagery = self.parent_imagery
+        else:
             rows[Col.PARENT_IMAGE_ID] = parent_image_id
-            return Objects(rows, parent_imagery=parent_imagery, parent_objects=self)
-        return Objects(rows, parent_imagery=self.parent_imagery, parent_objects=self)
+
+        # the objects' crops: the same ones, or new ones
+        if crops is None:
+            crops = self.crops
+        else:
+            rows[Col.CROP_ID] = crop_id
+        return Objects(rows, parent_imagery=parent_imagery, parent_objects=self, crops=crops)
 
     def schema(self) -> Schema:
         """Return what these objects offer, as a Schema (see ``Table.schema``), with the columns

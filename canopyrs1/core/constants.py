@@ -16,6 +16,7 @@ class Col:
     # Links to the row each row came from: a tile's source, an object's image, a mask's box.
     PARENT_IMAGE_ID = "parent_image_id"  # in images and objects
     PARENT_OBJECT_ID = "parent_object_id"  # in objects
+    CROP_ID = "crop_id"  # in objects: the crop cut around the object, once crops are made
 
     # Dates and modalities.
     MODALITY = "modality"  # see Modality
