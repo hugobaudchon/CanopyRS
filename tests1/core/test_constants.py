@@ -18,6 +18,7 @@ def test_column_names():
         "TIMESTAMP": "timestamp",
         "INSTANCE_ID": "instance_id",
         "PATH": "path",
+        "SOURCE_PATH": "source_path",
         "GEOREF": "georef",
         "BANDS": "bands",
         "LAZY_CONDITIONS": "lazy_conditions",

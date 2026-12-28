@@ -52,6 +52,7 @@ class Imagery(Table):
         *,
         georef: Sequence[Georef],
         path: str | Sequence[str | None] | None = None,
+        source_path: str | Sequence[str | None] | None = None,
         parent_image_id: int | Sequence[int] | None = None,
         parent_imagery: "Imagery | None" = None,
         bands: Sequence[int] = RGB_BANDS,
@@ -60,8 +61,9 @@ class Imagery(Table):
         columns: dict[str, object] | None = None,
     ) -> "Imagery":
         """Return images built from their ``georef`` (one per image), their ``path`` (None for
-        windows of their parent), their parent ids and parent table, the ``bands`` to read (the
-        same for every image), their ``modality`` and ``timestamp``. ``columns`` holds any other
+        windows of their parent), their ``source_path`` (the raster they were cut from, None if
+        there is none), their parent ids and parent table, the ``bands`` to read (the same for
+        every image), their ``modality`` and ``timestamp``. ``columns`` holds any other
         column, by its Col name: ``{Col.LAZY_CONDITIONS: conditions}``. Every argument except
         ``georef`` and ``bands`` can be one value for every image, or one per image."""
         georef = list(georef)
@@ -71,6 +73,7 @@ class Imagery(Table):
                 Col.GEOMETRY: get_footprints(georef, crs),
                 Col.GEOREF: georef,
                 Col.PATH: path,
+                Col.SOURCE_PATH: source_path,
                 Col.PARENT_IMAGE_ID: parent_image_id,
                 Col.BANDS: [list(bands)] * len(georef),
                 Col.MODALITY: modality,

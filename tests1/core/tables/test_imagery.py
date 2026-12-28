@@ -76,6 +76,26 @@ def test_one_value_or_one_per_image():
     assert list(tiles.df[Col.INSTANCE_ID]) == [7, 7]
 
 
+def test_source_path_is_the_raster_an_image_was_cut_from():
+    windows = Tiles.build(georef=[RASTER, RASTER], source_path="ortho.tif")
+    assert list(windows.df[Col.SOURCE_PATH]) == ["ortho.tif"] * 2
+    assert windows.df[Col.PATH].isna().all()
+
+    # one per image: tiles saved to disk, cut from the raster of their own date
+    saved = Tiles.build(
+        georef=[RASTER, RASTER],
+        path=["a.tif", "b.tif"],
+        source_path=["2023.tif", "2024.tif"],
+    )
+    assert list(saved.df[Col.SOURCE_PATH]) == ["2023.tif", "2024.tif"]
+    assert list(saved.df[Col.PATH]) == ["a.tif", "b.tif"]
+
+
+def test_no_source_path_by_default():
+    assert _sources().df[Col.SOURCE_PATH].isna().all()
+    assert Col.SOURCE_PATH in Tiles.build(georef=[]).df.columns
+
+
 def test_bands():
     tiles = Tiles.build(georef=[RASTER, RASTER], bands=(4, 5, 6))
     assert list(tiles.df[Col.BANDS]) == [[4, 5, 6], [4, 5, 6]]
