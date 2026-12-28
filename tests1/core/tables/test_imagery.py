@@ -188,14 +188,14 @@ def test_a_window_of_a_tile_on_disk_is_read_from_the_tile_s_source():
     )
     crops = Crops.build(georef=[RASTER] * 2, parent_image_id=[0, 1], parent_imagery=tiles)
     assert list(crops.get_disk_paths()) == ["ortho.tif"] * 2  # not tile_0.tif
-    assert list(tiles.select([0]).get_disk_paths()) == ["ortho.tif"]  # a copy of the tile too
+    assert list(tiles.select([0]).get_disk_paths()) == ["tile_0.tif"]  # the tile reads its file
 
 
 def test_a_window_of_a_tile_without_a_source_is_read_from_the_tile():
     tiles = Tiles.build(georef=[RASTER] * 2, path=["tile_0.tif", "tile_1.tif"])
     crops = Crops.build(georef=[RASTER] * 3, parent_image_id=[1, 1, 0], parent_imagery=tiles)
     assert list(crops.get_disk_paths()) == ["tile_1.tif", "tile_1.tif", "tile_0.tif"]
-    # Two steps up: a copy of the crops still reads the tiles.
+    # Selected crops still read their tiles.
     assert list(crops.select([2, 0]).get_disk_paths()) == ["tile_0.tif", "tile_1.tif"]
 
 
@@ -452,23 +452,31 @@ def test_select_images():
     kept = tiles.select([3, 1])
     assert type(kept) is Tiles and len(kept) == 2
     assert list(kept.df[Col.IMAGE_ID]) == [0, 1]
-    # Each is a window of the tile it came from, in the order asked.
-    assert kept.parent_imagery is tiles
-    assert list(kept.df[Col.PARENT_IMAGE_ID]) == [3, 1]
+    # The same tiles, in the order asked: still windows of their source.
     assert list(kept.df[Col.GEOREF]) == [tiles.df[Col.GEOREF][3], tiles.df[Col.GEOREF][1]]
+    assert kept.parent_imagery is sources and list(kept.df[Col.PARENT_IMAGE_ID]) == [0, 0]
     assert kept.df[Col.PATH].isna().all()
     assert list(kept.get_disk_paths()) == ["ortho.tif"] * 2
     assert kept.df.geometry[0].equals(tiles.df.geometry[3]) and kept.df.crs == tiles.df.crs
 
 
-def test_select_an_image_on_disk_keeps_reading_its_file():
-    tiles = Tiles.build(georef=[RASTER] * 2, path=["tile_0.tif", "tile_1.tif"])
-    assert list(tiles.select([1]).get_disk_paths()) == ["tile_1.tif"]
+def test_selected_images_keep_their_file_and_their_source_file():
+    tiles = Tiles.build(
+        georef=[RASTER] * 2,
+        path=["tile_0.tif", "tile_1.tif"],
+        source_path="ortho.tif",
+    )
+    kept = tiles.select([1])
+    assert list(kept.df[Col.PATH]) == ["tile_1.tif"]
+    assert list(kept.df[Col.SOURCE_PATH]) == ["ortho.tif"]
+    assert list(kept.get_disk_paths()) == ["tile_1.tif"]
 
 
 def test_select_the_same_image_twice():
-    kept = _tiles(_sources()).select([2, 2])
-    assert list(kept.df[Col.PARENT_IMAGE_ID]) == [2, 2]
+    tiles = _tiles(_sources())
+    kept = tiles.select([2, 2])
+    assert list(kept.df[Col.IMAGE_ID]) == [0, 1]
+    assert list(kept.df[Col.GEOREF]) == [tiles.df[Col.GEOREF][2]] * 2
 
 
 def test_select_with_new_columns():
@@ -498,10 +506,9 @@ def test_select_nothing():
 
 
 def test_select_an_image_that_isn_t_there():
-    with pytest.raises(ValueError, match="ids outside its parent Tiles"):
-        _tiles(_sources()).select([-1])
-    with pytest.raises(IndexError):
-        _tiles(_sources()).select([4])
+    for image_id in (-1, 4):
+        with pytest.raises(ValueError, match="rows outside this Tiles table, which has 4 rows"):
+            _tiles(_sources()).select([image_id])
 
 
 # =============================================================================

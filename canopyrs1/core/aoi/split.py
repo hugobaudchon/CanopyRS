@@ -15,8 +15,7 @@ def split_by_aoi(
     """Return the tiles and objects of each AOI, as {name: (tiles, objects)}, in the order the
     AOIs first appear. ``tiles`` are copies assigned to AOIs (see ``assign_to_aois``), and
     ``objects``, if given, are on them: each goes with its tile. Each AOI's tables are new ones
-    whose rows point to the rows they came from (see ``select``). Raises a ValueError if
-    ``objects`` aren't on ``tiles``."""
+    (see ``select``). Raises a ValueError if ``objects`` aren't on ``tiles``."""
     if objects is not None and objects.parent_imagery is not tiles:
         raise ValueError("The objects to split must be on the tiles to split")
 

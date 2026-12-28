@@ -150,13 +150,12 @@ class Imagery(Table):
         image_ids: Sequence[int],
         columns: dict[str, object] | None = None,
     ) -> "Imagery":
-        """Return a table of the same type holding the images ``image_ids`` of this one, each as
-        a window of the image it came from (its ``parent_image_id``). ``columns`` sets other
-        columns, by Col name, as in ``build``: ``{Col.AOI: names}``."""
+        """Return a table of the same type holding the images ``image_ids`` of this one, in the
+        order asked. They are the same images: each keeps its file, its source file and its other
+        columns. ``columns`` sets other columns, by Col name, as in ``build``:
+        ``{Col.AOI: names}``. Raises a ValueError if an id isn't an image of this table."""
         rows = self._select_rows(image_ids, columns)
-        rows[Col.PATH] = None
-        rows[Col.PARENT_IMAGE_ID] = list(image_ids)
-        return type(self)(rows, parent_imagery=self)
+        return type(self)(rows, parent_imagery=self.parent_imagery)
 
     def schema(self) -> Schema:
         """Return what these images offer, as a Schema (see ``Table.schema``), with their link to

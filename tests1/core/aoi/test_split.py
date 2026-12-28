@@ -31,7 +31,12 @@ def _assigned():
         window_georef(RASTER, col_off=c, row_off=0, width=100, height=100)
         for c in range(0, 400, 100)
     ]
-    tiles = Tiles.build(georef=georefs, parent_image_id=0, parent_imagery=sources)
+    tiles = Tiles.build(
+        georef=georefs,
+        parent_image_id=0,
+        parent_imagery=sources,
+        columns={Col.INSTANCE_ID: range(4)},  # tells which tile a copy came from
+    )
     areas = {"train": box(0, 0, 150, 100), "valid": box(150, 0, 400, 100)}
     aois = load_aois(
         {name: gpd.GeoDataFrame(geometry=[area], crs=UTM_18N) for name, area in areas.items()},
@@ -47,9 +52,9 @@ def test_split_tiles():
     train, valid = folds["train"][0], folds["valid"][0]
     assert len(train) == 2 and len(valid) == 3
     assert folds["train"][1] is None  # no objects given
-    # Each fold's tiles are windows of the copies they came from.
-    assert train.parent_imagery is assigned and list(train.df[Col.PARENT_IMAGE_ID]) == [0, 1]
-    assert list(valid.df[Col.PARENT_IMAGE_ID]) == [2, 3, 4]
+    # Each fold has its own copies of the tiles.
+    assert list(train.df[Col.INSTANCE_ID]) == [0, 1]
+    assert list(valid.df[Col.INSTANCE_ID]) == [1, 2, 3]
     assert set(train.df[Col.AOI]) == {"train"} and set(valid.df[Col.AOI]) == {"valid"}
     assert list(valid.get_disk_paths()) == ["ortho.tif"] * 3
     # The border tile's copies keep their cut.

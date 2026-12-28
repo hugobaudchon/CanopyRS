@@ -121,14 +121,14 @@ def test_same_assignment_as_geodataset(layout, real_raster, tmp_path):
         )
         for tile in grid
     ]
-    tiles = Tiles.build(georef=georefs)
+    tiles = Tiles.build(georef=georefs, columns={Col.INSTANCE_ID: range(len(georefs))})
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # the overlapping layout
         aois = load_aois(paths, tiles.df.crs)
     assigned = assign_to_aois(tiles, aois)
     new = {}  # (col, row, aoi): (mask, georef)
     for grid_id, aoi, geometry, georef in zip(
-        assigned.df[Col.PARENT_IMAGE_ID],
+        assigned.df[Col.INSTANCE_ID],
         assigned.df[Col.AOI],
         assigned.df.geometry,
         assigned.df[Col.GEOREF],

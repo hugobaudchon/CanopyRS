@@ -14,8 +14,8 @@ from canopyrs1.core.types import CRSLike
 
 def assign_to_aois(tiles: Imagery, aois: gpd.GeoDataFrame) -> Imagery:
     """Return a copy of each tile per AOI it overlaps (see ``load_aois``), as a table of the same
-    type whose parent is ``tiles``: its ``aoi`` is the AOI's name, and its geometry the part of the
-    tile inside it. Tiles outside every AOI, or only touching one, are left out. Raises a ValueError
+    type: its ``aoi`` is the AOI's name, and its geometry the part of the tile inside it. The
+    copies of one tile keep its ``instance_id``, if it has one. Tiles outside every AOI, or only touching one, are left out. Raises a ValueError
     if ``aois`` isn't in the CRS of ``tiles``."""
     if aois.crs != tiles.df.crs:
         raise ValueError(f"The AOIs are in {aois.crs}, the tiles in {tiles.df.crs}")
