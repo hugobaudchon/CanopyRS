@@ -132,7 +132,7 @@ def test_starting_from_other_tables():
     # A pipeline can start from any tables, here the objects found by an earlier run.
     sources = _sources()
     tile = window_georef(sources.df[Col.GEOREF][0], col_off=0, row_off=0, width=1024, height=1024)
-    tiles = Tiles.build(georef=[tile], parent_image_id=0, parent_imagery=sources)
+    tiles = Tiles.build(georef=[tile], source_path="ortho.tif")
     boxes = Objects.build(
         geometry=[box(0, 0, 10, 10)],
         geom_kind=GeomKind.BOX,

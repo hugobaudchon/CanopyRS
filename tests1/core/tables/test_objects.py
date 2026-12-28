@@ -166,7 +166,7 @@ def _two_zones():
         for raster in (ZONE_18, ZONE_19)
         for col in (0, 1024)
     ]
-    tiles = Tiles.build(georef=georefs, parent_image_id=[0, 0, 1, 1], parent_imagery=sources)
+    tiles = Tiles.build(georef=georefs, source_path=["zone_18.tif"] * 2 + ["zone_19.tif"] * 2)
     return sources, tiles
 
 
@@ -251,8 +251,7 @@ def test_group_by_disk_path_with_tiles_on_disk():
     tiles = Tiles.build(
         georef=[window_georef(ZONE_18, col_off=0, row_off=0, width=1024, height=1024)] * 2,
         path=["tile_0.tif", None],
-        parent_image_id=0,
-        parent_imagery=sources,
+        source_path="zone_18.tif",
     )
     objects = Objects.build(
         geometry=[box(0, 0, 1, 1)] * 3,
@@ -295,9 +294,8 @@ def test_tiles_of_a_raster_without_a_crs():
         count=3,
         dtype="uint8",
     )
-    sources = Sources.build(georef=[raster], path="no_crs.tif")
     tile = window_georef(raster, col_off=1024, row_off=512, width=1024, height=1024)
-    tiles = Tiles.build(georef=[tile], parent_image_id=0, parent_imagery=sources)
+    tiles = Tiles.build(georef=[tile], source_path="no_crs.tif")
     objects = Objects.build(
         geometry=[box(100, 100, 110, 110)],
         geom_kind=GeomKind.BOX,

@@ -26,15 +26,13 @@ RASTER = make_georef(
 def _assigned():
     """Return the four 100 m tiles of RASTER assigned to 'train' (x 0 to 150) and 'valid'
     (x 150 to 400): tile 1 is on the border, so it is in both."""
-    sources = Sources.build(georef=[RASTER], path="ortho.tif")
     georefs = [
         window_georef(RASTER, col_off=c, row_off=0, width=100, height=100)
         for c in range(0, 400, 100)
     ]
     tiles = Tiles.build(
         georef=georefs,
-        parent_image_id=0,
-        parent_imagery=sources,
+        source_path="ortho.tif",
         columns={Col.INSTANCE_ID: range(4)},  # tells which tile a copy came from
     )
     areas = {"train": box(0, 0, 150, 100), "valid": box(150, 0, 400, 100)}
@@ -119,7 +117,7 @@ def test_the_real_crop(real_raster):
         window_georef(georef, col_off=c, row_off=0, width=half, height=georef["height"])
         for c in (0, half)
     ]
-    tiles = Tiles.build(georef=windows, parent_image_id=0, parent_imagery=sources)
+    tiles = Tiles.build(georef=windows, source_path=str(real_raster))
     minx, miny, maxx, maxy = sources.df.geometry[0].bounds
     middle = (minx + maxx) / 2
     areas = {"left": box(minx, miny, middle, maxy), "right": box(middle, miny, maxx, maxy)}

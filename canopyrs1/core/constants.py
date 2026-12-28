@@ -13,8 +13,8 @@ class Col:
     IMAGE_ID = "image_id"
     OBJECT_ID = "object_id"
 
-    # Links to the row each row came from: a tile's source, an object's image, a mask's box.
-    PARENT_IMAGE_ID = "parent_image_id"  # in images and objects
+    # Links to the row each row came from: an object's image, a mask's box.
+    PARENT_IMAGE_ID = "parent_image_id"  # in objects: the image the object was found on
     PARENT_OBJECT_ID = "parent_object_id"  # in objects
     CROP_ID = "crop_id"  # in objects: the crop cut around the object, once crops are made
 
@@ -24,7 +24,7 @@ class Col:
     INSTANCE_ID = "instance_id"  # one thing seen at several dates or modalities
 
     # Images.
-    PATH = "path"  # the image's own file; empty for a window into its parent
+    PATH = "path"  # the image's own file; empty for a window of its source file
     SOURCE_PATH = "source_path"  # the raster the image was cut from, if any
     GEOREF = "georef"  # the image's georef (see core/geometry/georef.py)
     BANDS = "bands"  # the band numbers to read, starting at 1 (see RGB_BANDS)

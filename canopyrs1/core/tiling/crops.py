@@ -184,8 +184,6 @@ def object_crops(
     crops = Crops.build(
         georef=[georefs[object_id] for object_id in kept_ids],
         source_path=paths[kept_ids],
-        parent_image_id=image_ids[kept_ids],
-        parent_imagery=imagery,
         modality=kept_images[Col.MODALITY].to_list(),
         timestamp=kept_images[Col.TIMESTAMP].to_list(),
         columns={

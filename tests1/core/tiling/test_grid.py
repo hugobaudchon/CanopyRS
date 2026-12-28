@@ -24,7 +24,6 @@ def test_a_grid_without_overlap(rgb_raster):
     assert type(tiles) is Tiles and len(tiles) == 4
     assert _corners(tiles) == [(0, 256), (128, 256), (0, 128), (128, 128)]  # row after row
     assert all((g["width"], g["height"]) == (128, 128) for g in tiles.df[Col.GEOREF])
-    assert tiles.parent_imagery is sources and list(tiles.df[Col.PARENT_IMAGE_ID]) == [0] * 4
     assert tiles.df[Col.PATH].isna().all()
     assert list(tiles.df[Col.SOURCE_PATH]) == [str(rgb_raster)] * 4
     assert list(tiles.get_disk_paths()) == [str(rgb_raster)] * 4
@@ -118,8 +117,9 @@ def _raster(path, *, x0=0, y0=256, gsd=1.0, size=256, count=3):
     return path
 
 
-def _tiles_of(tiles, source_id):
-    return tiles.df[tiles.df[Col.PARENT_IMAGE_ID] == source_id]
+def _tiles_of(tiles, sources, source_id):
+    """Return the rows of ``tiles`` cut from the source ``source_id`` of ``sources``."""
+    return tiles.df[tiles.df[Col.SOURCE_PATH] == sources.df[Col.PATH][source_id]]
 
 
 def test_two_dates_share_the_grid(rgb_raster, tmp_path):
@@ -127,12 +127,11 @@ def test_two_dates_share_the_grid(rgb_raster, tmp_path):
     sources = Sources.from_paths([rgb_raster, later], timestamp=[0, 1])
     tiles = grid_tiles(sources, tile_size=128)
     # Each window twice, once per date, one after the other, with the window's number.
-    assert list(tiles.df[Col.PARENT_IMAGE_ID]) == [0, 1] * 4
     assert list(tiles.df[Col.INSTANCE_ID]) == [0, 0, 1, 1, 2, 2, 3, 3]
     assert list(tiles.df[Col.TIMESTAMP]) == [0, 1] * 4
     assert list(tiles.df[Col.SOURCE_PATH]) == [str(rgb_raster), str(later)] * 4
     # At the same resolution, both dates' tiles are the same window.
-    first, second = _tiles_of(tiles, 0), _tiles_of(tiles, 1)
+    first, second = _tiles_of(tiles, sources, 0), _tiles_of(tiles, sources, 1)
     for a, b in zip(first[Col.GEOREF], second[Col.GEOREF]):
         assert a["transform"] == b["transform"] and (a["width"], a["height"]) == (128, 128)
 
@@ -141,7 +140,7 @@ def test_a_coarser_modality_shows_the_same_ground_in_fewer_pixels(rgb_raster, tm
     chm = _raster(tmp_path / "chm.tif", gsd=4.0, size=64, count=1)
     sources = Sources.from_paths([rgb_raster, chm], modality=[Modality.RGB, "chm"])
     tiles = grid_tiles(sources, tile_size=128)
-    rgb, heights = _tiles_of(tiles, 0), _tiles_of(tiles, 1)
+    rgb, heights = _tiles_of(tiles, sources, 0), _tiles_of(tiles, sources, 1)
     assert len(rgb) == len(heights) == 4
     for a, b in zip(rgb[Col.GEOREF], heights[Col.GEOREF]):
         assert (b["width"], b["height"]) == (32, 32)  # 128 m in 4 m pixels
@@ -154,7 +153,7 @@ def test_the_same_ground_in_a_whole_number_of_pixels(rgb_raster, tmp_path):
     # 128 m in 3 m pixels is 42.7 pixels: 43 pixels of a little under 3 m.
     other = _raster(tmp_path / "3m.tif", gsd=3.0, size=86)
     sources = Sources.from_paths([rgb_raster, other], timestamp=[0, 1])
-    georef = _tiles_of(grid_tiles(sources, tile_size=128), 1)[Col.GEOREF].iloc[0]
+    georef = _tiles_of(grid_tiles(sources, tile_size=128), sources, 1)[Col.GEOREF].iloc[0]
     assert georef["width"] == 43 and georef["transform"][0] == pytest.approx(128 / 43)
 
 
@@ -163,7 +162,7 @@ def test_the_grid_only_covers_the_main_source(rgb_raster, tmp_path):
     shifted = _raster(tmp_path / "shifted.tif", x0=-100)
     sources = Sources.from_paths([rgb_raster, shifted], timestamp=[0, 1])
     tiles = grid_tiles(sources, tile_size=128, tile_overlap=0.5)
-    main, second = _tiles_of(tiles, 0), _tiles_of(tiles, 1)
+    main, second = _tiles_of(tiles, sources, 0), _tiles_of(tiles, sources, 1)
     # The main source's tiles are exactly its own grid: no window is added on the left.
     alone = grid_tiles(Sources.from_paths(rgb_raster), tile_size=128, tile_overlap=0.5)
     assert list(main[Col.GEOREF]) == list(alone.df[Col.GEOREF])
@@ -179,16 +178,17 @@ def test_the_grid_is_extended_to_cover_every_source(rgb_raster, tmp_path):
     shifted = _raster(tmp_path / "shifted.tif", x0=-100)
     sources = Sources.from_paths([rgb_raster, shifted], timestamp=[0, 1])
     tiles = grid_tiles(sources, tile_size=128, cover_all_sources=True)
-    main = _tiles_of(tiles, 0)
+    main = _tiles_of(tiles, sources, 0)
     # The main source's tiles are exactly its own grid.
     alone = grid_tiles(Sources.from_paths(rgb_raster), tile_size=128)
     assert list(main[Col.GEOREF]) == list(alone.df[Col.GEOREF])
     # One more column of windows, on the left, covering the second date only.
-    left = _tiles_of(tiles, 1).geometry.bounds.minx.min()
+    left = _tiles_of(tiles, sources, 1).geometry.bounds.minx.min()
     assert left == -128
-    assert set(tiles.df.loc[tiles.df.geometry.bounds.minx == -128, Col.PARENT_IMAGE_ID]) == {1}
+    leftmost = tiles.df[tiles.df.geometry.bounds.minx == -128]
+    assert set(leftmost[Col.SOURCE_PATH]) == {str(shifted)}
     # The second date has no tile in the windows it doesn't reach.
-    assert (_tiles_of(tiles, 1).geometry.bounds.minx < 156).all()
+    assert (_tiles_of(tiles, sources, 1).geometry.bounds.minx < 156).all()
 
 
 def test_another_main_source(rgb_raster, tmp_path):
@@ -196,7 +196,7 @@ def test_another_main_source(rgb_raster, tmp_path):
     sources = Sources.from_paths([rgb_raster, chm], modality=[Modality.RGB, "chm"])
     tiles = grid_tiles(sources, tile_size=32, main_source=1)
     # 32 CHM pixels of 4 m: 128 m, 128 RGB pixels of 1 m.
-    rgb, heights = _tiles_of(tiles, 0), _tiles_of(tiles, 1)
+    rgb, heights = _tiles_of(tiles, sources, 0), _tiles_of(tiles, sources, 1)
     assert {g["width"] for g in heights[Col.GEOREF]} == {32}
     assert {g["width"] for g in rgb[Col.GEOREF]} == {128}
 
@@ -208,15 +208,15 @@ def test_one_ground_resolution_making_some_sources_coarser_and_others_finer(rgb_
         tiles = grid_tiles(sources, tile_size=64, ground_resolution=2.0)
     ours = [str(w.message) for w in caught if "coarser" in str(w.message)]  # not rasterio's
     assert len(ours) == 1 and "chm.tif (4 per pixel, ×0.5)" in ours[0]
-    assert {g["width"] for g in _tiles_of(tiles, 1)[Col.GEOREF]} == {64}  # both at 2 m
+    assert {g["width"] for g in _tiles_of(tiles, sources, 1)[Col.GEOREF]} == {64}  # both at 2 m
 
 
 def test_one_ground_resolution_per_source(rgb_raster, tmp_path):
     chm = _raster(tmp_path / "chm.tif", gsd=4.0, size=64, count=1)
     sources = Sources.from_paths([rgb_raster, chm], modality=[Modality.RGB, "chm"])
     tiles = grid_tiles(sources, tile_size=64, ground_resolution=[2.0, 4.0])
-    assert {g["width"] for g in _tiles_of(tiles, 0)[Col.GEOREF]} == {64}  # 128 m at 2 m
-    assert {g["width"] for g in _tiles_of(tiles, 1)[Col.GEOREF]} == {32}  # 128 m at 4 m
+    assert {g["width"] for g in _tiles_of(tiles, sources, 0)[Col.GEOREF]} == {64}  # 128 m at 2 m
+    assert {g["width"] for g in _tiles_of(tiles, sources, 1)[Col.GEOREF]} == {32}  # 128 m at 4 m
     with pytest.raises(ValueError, match="Give one ground_resolution per source"):
         grid_tiles(sources, tile_size=64, ground_resolution=[2.0])
     # A numpy array works as well as a list.
@@ -255,7 +255,7 @@ def test_windows_on_the_real_crop_and_a_coarser_copy(real_raster, tmp_path):
         dst.write(np.ones((1, georef["height"] // 4, georef["width"] // 4), dtype=np.uint8))
     both = Sources.from_paths([real_raster, coarse], modality=[Modality.RGB, "chm"])
     tiles = grid_tiles(both, tile_size=512, tile_overlap=0.25)
-    rgb, coarse_tiles = _tiles_of(tiles, 0), _tiles_of(tiles, 1)
+    rgb, coarse_tiles = _tiles_of(tiles, both, 0), _tiles_of(tiles, both, 1)
     assert list(rgb[Col.GEOREF]) == list(
         grid_tiles(sources, tile_size=512, tile_overlap=0.25).df[Col.GEOREF]
     )
@@ -267,7 +267,7 @@ def test_a_window_only_touching_a_source_has_no_tile_there(rgb_raster, tmp_path)
     # The second date starts exactly at x = 128, where the first column of windows ends.
     right_half = _raster(tmp_path / "right.tif", x0=128, size=128)
     sources = Sources.from_paths([rgb_raster, right_half], timestamp=[0, 1])
-    tiles = _tiles_of(grid_tiles(sources, tile_size=128), 1)
+    tiles = _tiles_of(grid_tiles(sources, tile_size=128), sources, 1)
     assert list(tiles.geometry.bounds.minx) == [128]  # only the window it's in
 
 
@@ -275,7 +275,7 @@ def test_a_sliver_of_a_source_still_gets_its_tile(rgb_raster, tmp_path):
     # The second date covers only the last 0.5 m of the first column of windows.
     sliver = _raster(tmp_path / "sliver.tif", x0=127.5, gsd=0.5, size=64)
     sources = Sources.from_paths([rgb_raster, sliver], timestamp=[0, 1])
-    tiles = _tiles_of(grid_tiles(sources, tile_size=128), 1)
+    tiles = _tiles_of(grid_tiles(sources, tile_size=128), sources, 1)
     assert 0 in set(tiles.geometry.bounds.minx)
 
 
@@ -289,9 +289,9 @@ def test_the_main_source_s_tiles_are_the_windows_and_come_first(rgb_raster, tmp_
     )
     tiles = grid_tiles(sources, tile_size=128)
     # Each window's tiles together, in the sources' order.
-    assert list(tiles.df[Col.PARENT_IMAGE_ID]) == [0, 1, 2] * 4
+    assert list(tiles.df[Col.SOURCE_PATH]) == list(sources.df[Col.PATH]) * 4
     alone = grid_tiles(Sources.from_paths(rgb_raster), tile_size=128)
-    assert list(_tiles_of(tiles, 0)[Col.GEOREF]) == list(alone.df[Col.GEOREF])
+    assert list(_tiles_of(tiles, sources, 0)[Col.GEOREF]) == list(alone.df[Col.GEOREF])
 
 
 def test_overlapping_tiles_extended_to_the_left_add_main_source_tiles_along_that_edge(
@@ -303,7 +303,7 @@ def test_overlapping_tiles_extended_to_the_left_add_main_source_tiles_along_that
     shifted = _raster(tmp_path / "shifted.tif", x0=-100)
     sources = Sources.from_paths([rgb_raster, shifted], timestamp=[0, 1])
     tiles = grid_tiles(sources, tile_size=128, tile_overlap=0.5, cover_all_sources=True)
-    main = _tiles_of(tiles, 0)
+    main = _tiles_of(tiles, sources, 0)
     alone = grid_tiles(Sources.from_paths(rgb_raster), tile_size=128, tile_overlap=0.5)
     assert sorted(set(main.geometry.bounds.minx)) == [-64, 0, 64, 128, 192]
     assert sorted(set(alone.df.geometry.bounds.minx)) == [0, 64, 128, 192]

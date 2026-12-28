@@ -24,15 +24,13 @@ RASTER = make_georef(
 
 def _tiles():
     """Return four 100 x 100 m tiles side by side along the top of RASTER, x from 0 to 400."""
-    sources = Sources.build(georef=[RASTER], path="ortho.tif")
     georefs = [
         window_georef(RASTER, col_off=c, row_off=0, width=100, height=100)
         for c in range(0, 400, 100)
     ]
     return Tiles.build(
         georef=georefs,
-        parent_image_id=0,
-        parent_imagery=sources,
+        source_path="ortho.tif",
         timestamp=3,
         columns={
             Col.INSTANCE_ID: range(4),  # tells which tile a copy came from
@@ -144,8 +142,7 @@ def test_the_real_crop(real_raster):
     ]
     tiles = Tiles.build(
         georef=windows,
-        parent_image_id=0,
-        parent_imagery=sources,
+        source_path=str(real_raster),
         columns={Col.INSTANCE_ID: range(4)},
     )
     minx, miny, maxx, maxy = sources.df.geometry[0].bounds

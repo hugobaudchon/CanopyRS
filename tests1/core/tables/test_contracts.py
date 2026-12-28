@@ -23,7 +23,7 @@ def _pipeline_tables():
     carried onto their crops by a classifier."""
     sources = Sources.build(georef=[RASTER], path="ortho.tif")
     tile = window_georef(RASTER, col_off=0, row_off=0, width=1024, height=1024)
-    tiles = Tiles.build(georef=[tile], parent_image_id=0, parent_imagery=sources)
+    tiles = Tiles.build(georef=[tile], source_path="ortho.tif")
     boxes = Objects.build(
         geometry=[box(0, 0, 10, 10), box(20, 20, 30, 30)],
         geom_kind=GeomKind.BOX,
@@ -39,7 +39,7 @@ def _pipeline_tables():
         columns={Col.SEGMENTER_SCORE: [0.7, 0.6]},
     )
     crop = window_georef(tile, col_off=0, row_off=0, width=64, height=64)
-    crops = Crops.build(georef=[crop, crop], parent_image_id=0, parent_imagery=tiles)
+    crops = Crops.build(georef=[crop, crop], source_path="ortho.tif")
     classified = Objects.build(
         geometry=[box(1, 1, 9, 9), box(21, 21, 29, 29)],
         geom_kind=GeomKind.MASK,
@@ -157,8 +157,8 @@ def test_unknown_fields_are_not_checked(need):
 def test_the_schema_of_images():
     sources, tiles, _, _, crops, _ = _pipeline_tables()
     assert sources.schema().links == set()
-    assert tiles.schema().links == {"parent_imagery"}
-    assert crops.schema().links == {"parent_imagery"}
+    assert tiles.schema().links == set()
+    assert crops.schema().links == set()
     assert tiles.schema().has_crs is True
     assert tiles.schema().on is None
     assert {Col.IMAGE_ID, Col.GEOREF, Col.GEOMETRY} <= tiles.schema().columns
@@ -168,7 +168,8 @@ def test_columns_without_values_are_not_offered():
     sources, tiles, _, _, _, _ = _pipeline_tables()
     assert Col.PATH in sources.schema().columns
     assert Col.PATH not in tiles.schema().columns  # windows: every path is missing
-    assert Col.PARENT_IMAGE_ID not in sources.schema().columns
+    assert Col.SOURCE_PATH not in sources.schema().columns
+    assert Col.SOURCE_PATH in tiles.schema().columns
 
 
 def test_the_schema_of_objects_found_on_tiles():

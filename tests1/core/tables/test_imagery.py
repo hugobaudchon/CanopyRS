@@ -32,14 +32,14 @@ def _sources():
     return Sources.build(georef=[RASTER], path="ortho.tif")
 
 
-def _tiles(sources):
-    """Four 1024 px windows of the source, none on disk."""
+def _tiles():
+    """Four 1024 px windows of the source ortho.tif, none on disk."""
     georefs = [
         window_georef(RASTER, col_off=col, row_off=row, width=1024, height=1024)
         for row in (0, 1024)
         for col in (0, 1024)
     ]
-    return Tiles.build(georef=georefs, parent_image_id=0, parent_imagery=sources)
+    return Tiles.build(georef=georefs, source_path="ortho.tif")
 
 
 def test_a_source():
@@ -49,17 +49,14 @@ def test_a_source():
     assert row[Col.GEOREF] == RASTER
     assert row[Col.BANDS] == RGB_BANDS
     assert row[Col.MODALITY] == Modality.RGB
-    assert row[Col.PARENT_IMAGE_ID] is None and row[Col.TIMESTAMP] is None
-    assert sources.parent_imagery is None
+    assert row[Col.SOURCE_PATH] is None and row[Col.TIMESTAMP] is None
 
 
 def test_tiles_are_windows_of_their_source():
-    sources = _sources()
-    tiles = _tiles(sources)
+    tiles = _tiles()
     assert list(tiles.df[Col.IMAGE_ID]) == [0, 1, 2, 3]
-    assert list(tiles.df[Col.PARENT_IMAGE_ID]) == [0, 0, 0, 0]
     assert tiles.df[Col.PATH].isna().all()
-    assert tiles.parent_imagery is sources
+    assert list(tiles.df[Col.SOURCE_PATH]) == ["ortho.tif"] * 4
 
 
 def test_one_value_or_one_per_image():
@@ -104,34 +101,18 @@ def test_bands():
 def test_build_nothing():
     empty = Tiles.build(georef=[])
     assert len(empty) == 0
-    assert {Col.IMAGE_ID, Col.PARENT_IMAGE_ID, Col.GEOREF, Col.PATH} <= set(empty.df.columns)
-
-
-def test_crops_can_come_from_tiles_or_from_a_source():
-    sources = _sources()
-    tiles = _tiles(sources)
-    crop = window_georef(RASTER, col_off=100, row_off=100, width=64, height=64)
-    from_tiles = Crops.build(georef=[crop], parent_image_id=3, parent_imagery=tiles)
-    from_source = Crops.build(georef=[crop], parent_image_id=0, parent_imagery=sources)
-    assert from_tiles.parent_imagery is tiles and from_source.parent_imagery is sources
-
-
-def test_a_parent_id_outside_the_parent_imagery():
-    with pytest.raises(
-        ValueError, match="Tiles.parent_image_id has ids outside its parent Sources"
-    ):
-        Tiles.build(georef=[RASTER], parent_image_id=1, parent_imagery=_sources())
+    assert {Col.IMAGE_ID, Col.GEOREF, Col.PATH, Col.SOURCE_PATH} <= set(empty.df.columns)
 
 
 def test_the_roles_are_separate_types_sharing_imagery():
     sources = _sources()
-    tiles = _tiles(sources)
+    tiles = _tiles()
     assert isinstance(sources, Imagery) and isinstance(tiles, Imagery)
     assert not isinstance(tiles, Sources) and not isinstance(sources, Tiles)
 
 
 def test_objects_found_on_tiles():
-    tiles = _tiles(_sources())
+    tiles = _tiles()
     boxes = Objects.build(
         geometry=[box(0, 0, 10, 10), box(5, 5, 20, 20)],
         geom_kind=GeomKind.BOX,
@@ -149,118 +130,33 @@ def test_objects_found_on_tiles():
 
 
 # =============================================================================
-# get_disk_paths and get_ancestor_ids
+# get_disk_paths
 # =============================================================================
 
 
-def _crops(tiles):
-    """Three crops: two of tile 1 and one of tile 3, none on disk."""
-    crop = window_georef(RASTER, col_off=100, row_off=100, width=64, height=64)
-    return Crops.build(georef=[crop] * 3, parent_image_id=[1, 1, 3], parent_imagery=tiles)
+def test_a_window_is_read_from_the_raster_it_was_cut_from():
+    assert list(_sources().get_disk_paths()) == ["ortho.tif"]
+    assert list(_tiles().get_disk_paths()) == ["ortho.tif"] * 4
 
 
-def test_disk_paths_of_windows_are_the_highest_file_up_their_parents():
-    sources = _sources()
-    tiles = _tiles(sources)
-    assert list(sources.get_disk_paths()) == ["ortho.tif"]
-    assert list(tiles.get_disk_paths()) == ["ortho.tif"] * 4
-    assert list(_crops(tiles).get_disk_paths()) == ["ortho.tif"] * 3  # two steps up
-
-
-def test_an_image_on_disk_uses_its_own_file():
-    sources = _sources()
+def test_an_image_on_disk_is_read_from_its_own_file():
     tiles = Tiles.build(
         georef=[RASTER] * 3,
         path=["tile_0.tif", None, "tile_2.tif"],
-        parent_image_id=0,
-        parent_imagery=sources,
+        source_path="ortho.tif",
     )
     assert list(tiles.get_disk_paths()) == ["tile_0.tif", "ortho.tif", "tile_2.tif"]
 
 
-def test_a_window_of_a_tile_on_disk_is_read_from_the_tile_s_source():
-    sources = _sources()
-    tiles = Tiles.build(
-        georef=[RASTER] * 2,
-        path=["tile_0.tif", None],
-        parent_image_id=0,
-        parent_imagery=sources,
-    )
-    crops = Crops.build(georef=[RASTER] * 2, parent_image_id=[0, 1], parent_imagery=tiles)
-    assert list(crops.get_disk_paths()) == ["ortho.tif"] * 2  # not tile_0.tif
-    assert list(tiles.select([0]).get_disk_paths()) == ["tile_0.tif"]  # the tile reads its file
+def test_images_cut_from_several_rasters_are_each_read_from_their_own():
+    tiles = Tiles.build(georef=[RASTER] * 2, source_path=["2023.tif", "2024.tif"])
+    assert list(tiles.get_disk_paths()) == ["2023.tif", "2024.tif"]
 
 
-def test_a_window_of_a_tile_without_a_source_is_read_from_the_tile():
-    tiles = Tiles.build(georef=[RASTER] * 2, path=["tile_0.tif", "tile_1.tif"])
-    crops = Crops.build(georef=[RASTER] * 3, parent_image_id=[1, 1, 0], parent_imagery=tiles)
-    assert list(crops.get_disk_paths()) == ["tile_1.tif", "tile_1.tif", "tile_0.tif"]
-    # Selected crops still read their tiles.
-    assert list(crops.select([2, 0]).get_disk_paths()) == ["tile_0.tif", "tile_1.tif"]
-
-
-def test_a_crop_on_disk_uses_its_own_file():
-    tiles = _tiles(_sources())
-    crops = Crops.build(
-        georef=[RASTER] * 2,
-        path=["crop_0.tif", None],
-        parent_image_id=[1, 3],
-        parent_imagery=tiles,
-    )
-    assert list(crops.get_disk_paths()) == ["crop_0.tif", "ortho.tif"]
-
-
-def test_a_tile_without_a_parent_among_tiles_that_have_one():
-    # The second tile has no parent, though the table has a parent table.
-    tiles = Tiles.build(
-        georef=[RASTER] * 2,
-        path=[None, "tile_1.tif"],
-        parent_image_id=[0, None],
-        parent_imagery=_sources(),
-    )
-    crops = Crops.build(georef=[RASTER] * 2, parent_image_id=[0, 1], parent_imagery=tiles)
-    assert list(crops.get_disk_paths()) == ["ortho.tif", "tile_1.tif"]
-
-
-def test_a_tile_on_disk_below_a_window_without_a_file_is_the_highest_file():
-    windows = Tiles.build(georef=[RASTER])  # no path, no parent
-    tiles = Tiles.build(
-        georef=[RASTER],
-        path="tile_0.tif",
-        parent_image_id=0,
-        parent_imagery=windows,
-    )
-    crops = Crops.build(georef=[RASTER], parent_image_id=0, parent_imagery=tiles)
-    assert list(crops.get_disk_paths()) == ["tile_0.tif"]
-
-
-def test_a_window_without_a_file_up_its_parents_has_no_path():
-    windows = Tiles.build(georef=[RASTER])  # no path, no parent
+def test_an_image_without_a_file_or_a_source_file_has_no_path():
+    windows = Tiles.build(georef=[RASTER])
     assert windows.get_disk_paths().isna().all()
     assert windows.select([0]).get_disk_paths().isna().all()
-
-
-def test_get_ancestor():
-    sources = _sources()
-    tiles = _tiles(sources)
-    crops = _crops(tiles)
-    assert crops.get_ancestor(Crops) is crops
-    assert crops.get_ancestor(Tiles) is tiles
-    assert crops.get_ancestor(Sources) is sources  # two steps up
-    with pytest.raises(ValueError, match="No Crops above this Tiles table"):
-        tiles.get_ancestor(Crops)
-
-
-def test_get_ancestor_ids():
-    sources = _sources()
-    tiles = _tiles(sources)
-    crops = _crops(tiles)
-    assert list(crops.get_ancestor_ids([0, 1, 2], Crops)) == [0, 1, 2]
-    assert list(crops.get_ancestor_ids([0, 1, 2], Tiles)) == [1, 1, 3]
-    assert list(crops.get_ancestor_ids([2, 0], Sources)) == [0, 0]  # two steps up
-    assert list(tiles.get_ancestor_ids([3, 1], Tiles)) == [3, 1]
-    with pytest.raises(ValueError, match="No Crops above this Tiles table"):
-        tiles.get_ancestor_ids([0], Crops)
 
 
 # =============================================================================
@@ -270,7 +166,7 @@ def test_get_ancestor_ids():
 
 def test_each_image_s_geometry_is_its_footprint():
     sources = _sources()
-    tiles = _tiles(sources)
+    tiles = _tiles()
     assert sources.df.crs == "EPSG:32618" and tiles.has_crs
     assert sources.df.geometry[0].equals(get_footprint(RASTER))
     for geometry, georef in zip(tiles.df.geometry, tiles.df[Col.GEOREF]):
@@ -322,7 +218,7 @@ def test_images_without_a_crs():
 
 
 def test_which_tiles_cover_an_area():
-    tiles = _tiles(_sources())
+    tiles = _tiles()
     # A 10 m box around the centre of the source touches all four tiles; one near a corner, one.
     centre = box(600102.4 - 5, 5039897.6 - 5, 600102.4 + 5, 5039897.6 + 5)
     corner = box(600001, 5039990, 600005, 5039995)
@@ -344,7 +240,6 @@ def test_sources_from_one_path(rgb_raster):
         assert row[Col.GEOREF] == read_georef(src)
     assert row[Col.MODALITY] == Modality.RGB and row[Col.BANDS] == RGB_BANDS
     assert sources.df.geometry[0].equals(box(0, 0, 256, 256))  # its footprint, in its CRS
-    assert sources.parent_imagery is None
 
 
 def test_images_from_several_paths(rgb_raster, unprojected_raster):
@@ -401,7 +296,7 @@ def test_from_paths_of_a_missing_file(tmp_path):
 
 def test_tiles_from_a_folder(tiles_dir):
     tiles = Tiles.from_image_dir(tiles_dir)
-    assert isinstance(tiles, Tiles) and tiles.parent_imagery is None
+    assert isinstance(tiles, Tiles)
     assert list(tiles.df[Col.PATH]) == [
         str(tiles_dir / "tile_0.tif"),
         str(tiles_dir / "tile_1.tif"),
@@ -447,14 +342,12 @@ def test_a_folder_without_images(tmp_path):
 
 
 def test_select_images():
-    sources = _sources()
-    tiles = _tiles(sources)
+    tiles = _tiles()
     kept = tiles.select([3, 1])
     assert type(kept) is Tiles and len(kept) == 2
     assert list(kept.df[Col.IMAGE_ID]) == [0, 1]
     # The same tiles, in the order asked: still windows of their source.
     assert list(kept.df[Col.GEOREF]) == [tiles.df[Col.GEOREF][3], tiles.df[Col.GEOREF][1]]
-    assert kept.parent_imagery is sources and list(kept.df[Col.PARENT_IMAGE_ID]) == [0, 0]
     assert kept.df[Col.PATH].isna().all()
     assert list(kept.get_disk_paths()) == ["ortho.tif"] * 2
     assert kept.df.geometry[0].equals(tiles.df.geometry[3]) and kept.df.crs == tiles.df.crs
@@ -473,14 +366,14 @@ def test_selected_images_keep_their_file_and_their_source_file():
 
 
 def test_select_the_same_image_twice():
-    tiles = _tiles(_sources())
+    tiles = _tiles()
     kept = tiles.select([2, 2])
     assert list(kept.df[Col.IMAGE_ID]) == [0, 1]
     assert list(kept.df[Col.GEOREF]) == [tiles.df[Col.GEOREF][2]] * 2
 
 
 def test_select_with_new_columns():
-    tiles = _tiles(_sources())
+    tiles = _tiles()
     kept = tiles.select(
         [0, 1],
         columns={
@@ -498,17 +391,17 @@ def test_select_with_new_columns():
 
 def test_select_with_a_column_of_the_wrong_length():
     with pytest.raises(ValueError, match="The column 'aoi' has 3 values for 2 rows"):
-        _tiles(_sources()).select([0, 1], columns={Col.AOI: ["a", "b", "c"]})
+        _tiles().select([0, 1], columns={Col.AOI: ["a", "b", "c"]})
 
 
 def test_select_nothing():
-    assert len(_tiles(_sources()).select([])) == 0
+    assert len(_tiles().select([])) == 0
 
 
 def test_select_an_image_that_isn_t_there():
     for image_id in (-1, 4):
         with pytest.raises(ValueError, match="rows outside this Tiles table, which has 4 rows"):
-            _tiles(_sources()).select([image_id])
+            _tiles().select([image_id])
 
 
 # =============================================================================

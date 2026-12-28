@@ -143,8 +143,6 @@ def _tiles_of_windows(
     return Tiles.build(
         georef=tile_georefs,
         source_path=per_tile[Col.PATH].to_list(),
-        parent_image_id=tile_sources,
-        parent_imagery=sources,
         modality=per_tile[Col.MODALITY].to_list(),
         timestamp=per_tile[Col.TIMESTAMP].to_list(),
         columns={

@@ -145,8 +145,6 @@ def test_crops_of_objects_on_a_source(rgb_raster):
     objects = _on_source(rgb_raster, [box(90, 90, 110, 110), box(150, 150, 170, 170)])
     crops, cropped_objects = object_crops(objects, tile_size=64)
     # Each crop is a window of the source the object is on.
-    assert crops.parent_imagery is objects.parent_imagery
-    assert list(crops.df[Col.PARENT_IMAGE_ID]) == [0, 0]
     assert crops.df[Col.PATH].isna().all()
     assert list(crops.df[Col.SOURCE_PATH]) == [str(rgb_raster)] * 2
     assert list(crops.get_disk_paths()) == [str(rgb_raster)] * 2
@@ -176,10 +174,7 @@ def test_crops_of_objects_on_lazy_tiles(rgb_raster):
     crops, cropped_objects = object_crops(detections, tile_size=32)
     # The crop is around the object, in the source's pixels: 32 from column and row 132.
     assert _squares(crops) == [(132, 124, 32)]
-    # Its parent is the tile, and it is read from the source.
-    assert crops.parent_imagery is tiles and list(crops.df[Col.PARENT_IMAGE_ID]) == [3]
-    assert list(crops.get_ancestor_ids([0], Tiles)) == [3]
-    assert list(crops.get_ancestor_ids([0], Sources)) == [0]
+    # It is read from the source, not from the tile.
     assert list(crops.df[Col.SOURCE_PATH]) == [str(rgb_raster)]
     assert list(crops.get_disk_paths()) == [str(rgb_raster)]
     # The object stays on its tile, in the tile's pixels, with its score and its crop.
@@ -198,8 +193,6 @@ def test_a_crop_of_an_object_on_a_tile_saved_to_disk_is_read_from_the_source(rgb
         georef=[window_georef(source, col_off=128, row_off=128, width=128, height=128)],
         path="tile_3.tif",  # never opened
         source_path=str(rgb_raster),
-        parent_image_id=0,
-        parent_imagery=sources,
     )
     detections = Objects.build(
         geometry=[box(110, 110, 127, 127)],  # near the tile's bottom-right corner
@@ -230,7 +223,6 @@ def test_crops_of_objects_on_tiles_without_a_source(tiles_dir):
         "tile_0.tif",
     ]
     assert _squares(crops) == [(206, 178, 64), (-17, 273, 64)]
-    assert list(crops.df[Col.PARENT_IMAGE_ID]) == [1, 0]
     # The objects stay on their tiles, in the tiles' pixels.
     assert list(cropped_objects.df[Col.PARENT_IMAGE_ID]) == [1, 0]
     assert cropped_objects.df.geometry[0].equals(box(100, 100, 121, 121))
@@ -261,7 +253,7 @@ def test_crops_of_objects_at_two_dates_keep_the_objects_order(rgb_raster, tmp_pa
         columns={Col.INSTANCE_ID: [7, 9, 7]},  # the first and last are the same crown
     )
     crops, cropped_objects = object_crops(crowns, tile_size=64)
-    assert list(crops.df[Col.PARENT_IMAGE_ID]) == [1, 0, 0]
+    assert list(crops.df[Col.SOURCE_PATH]) == [str(later), str(rgb_raster), str(rgb_raster)]
     assert list(crops.df[Col.TIMESTAMP]) == [2025, 2024, 2024]
     assert list(crops.get_disk_paths()) == [str(later), str(rgb_raster), str(rgb_raster)]
     # The crops of one crown share its instance_id.

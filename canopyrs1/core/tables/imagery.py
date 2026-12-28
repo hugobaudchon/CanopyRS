@@ -1,4 +1,4 @@
-"""The imagery tables: images, each with its georef, on disk or read as a window of its parent."""
+"""The imagery tables: images, each with its georef and the file its pixels are read from."""
 
 import os
 from collections.abc import Sequence
@@ -10,7 +10,6 @@ import rasterio
 
 from canopyrs1.core.constants import RGB_BANDS, Col, Modality
 from canopyrs1.core.geometry.georef import Georef, get_footprints, read_georef
-from canopyrs1.core.tables.contracts import Schema
 from canopyrs1.core.tables.table import Table
 from canopyrs1.core.types import PathLike
 
@@ -28,23 +27,17 @@ class Imagery(Table):
     only there to find images by area across the table (``df.sindex``), which is why it is in one
     CRS for the whole table.
 
-    An image is on disk (``path`` is its file) or a window of its parent image (``path`` is
-    empty, and its pixels are read from the highest file up its parents). Its parent is in
-    ``parent_imagery``, through ``parent_image_id``: a tile's source, a crop's tile or source.
-    Images without a parent (sources, or images read from a folder) are on disk.
+    An image says where its pixels are: ``path`` is its own file, if it has one, and
+    ``source_path`` is the raster it was cut from, if any. A tile cut from a raster is a window
+    of it, with only a ``source_path``; saved to disk, it has both. An image read from a folder
+    has only a ``path``. An image's pixels are read from its ``path``, or else from its
+    ``source_path``, at its georef (see ``get_disk_paths``).
 
     Sources, Tiles and Crops share this class: they differ only by their role, which the pipeline
     steps use to say what they need.
     """
 
     id_column = Col.IMAGE_ID
-
-    def __init__(self, df: gpd.GeoDataFrame, parent_imagery: "Imagery | None" = None):
-        """Wrap ``df``, which must have the ``parent_image_id`` column (``build`` writes it). Raises
-        a ValueError if a parent id is outside ``parent_imagery``."""
-        super().__init__(df)
-        self.parent_imagery = parent_imagery
-        self._check_parent_ids(Col.PARENT_IMAGE_ID, parent_imagery)
 
     @classmethod
     def build(
@@ -53,19 +46,17 @@ class Imagery(Table):
         georef: Sequence[Georef],
         path: str | Sequence[str | None] | None = None,
         source_path: str | Sequence[str | None] | None = None,
-        parent_image_id: int | Sequence[int] | None = None,
-        parent_imagery: "Imagery | None" = None,
         bands: Sequence[int] = RGB_BANDS,
         modality: str | Sequence[str] = Modality.RGB,
         timestamp: int | Sequence[int] | None = None,
         columns: dict[str, object] | None = None,
     ) -> "Imagery":
-        """Return images built from their ``georef`` (one per image), their ``path`` (None for
-        windows of their parent), their ``source_path`` (the raster they were cut from, None if
-        there is none), their parent ids and parent table, the ``bands`` to read (the same for
-        every image), their ``modality`` and ``timestamp``. ``columns`` holds any other
-        column, by its Col name: ``{Col.LAZY_CONDITIONS: conditions}``. Every argument except
-        ``georef`` and ``bands`` can be one value for every image, or one per image."""
+        """Return images built from their ``georef`` (one per image), their ``path`` (their own
+        file, None for windows), their ``source_path`` (the raster they were cut from, None if
+        there is none), the ``bands`` to read (the same for every image), their ``modality`` and
+        ``timestamp``. ``columns`` holds any other column, by its Col name:
+        ``{Col.LAZY_CONDITIONS: conditions}``. Every argument except ``georef`` and ``bands`` can
+        be one value for every image, or one per image."""
         georef = list(georef)
         crs = georef[0]["crs"] if georef else None  # the table's CRS: its first image's
         df = gpd.GeoDataFrame(
@@ -74,7 +65,6 @@ class Imagery(Table):
                 Col.GEOREF: georef,
                 Col.PATH: path,
                 Col.SOURCE_PATH: source_path,
-                Col.PARENT_IMAGE_ID: parent_image_id,
                 Col.BANDS: [list(bands)] * len(georef),
                 Col.MODALITY: modality,
                 Col.TIMESTAMP: timestamp,
@@ -83,7 +73,7 @@ class Imagery(Table):
             geometry=Col.GEOMETRY,
             crs=crs,
         )
-        return cls(df, parent_imagery=parent_imagery)
+        return cls(df)
 
     @classmethod
     def from_paths(
@@ -155,78 +145,24 @@ class Imagery(Table):
         columns. ``columns`` sets other columns, by Col name, as in ``build``:
         ``{Col.AOI: names}``. Raises a ValueError if an id isn't an image of this table."""
         rows = self._select_rows(image_ids, columns)
-        return type(self)(rows, parent_imagery=self.parent_imagery)
-
-    def schema(self) -> Schema:
-        """Return what these images offer, as a Schema (see ``Table.schema``), with their link to
-        ``parent_imagery`` if they have one."""
-        schema = super().schema()
-        if self.parent_imagery is not None:
-            schema.links.add("parent_imagery")
-        return schema
+        return type(self)(rows)
 
     def get_disk_paths(self) -> pd.Series:
-        """Return, for each image, the path of the file on disk its pixels are read from. It is
-        the image's own file if it has one. Otherwise it is the highest file up its parents: the
-        source when there is one, otherwise the first tile that was saved to disk. So a crop of a
-        tile saved to disk is read from the tile's source, not from the saved tile. The value is
-        missing if no parent has a file."""
-        return self.df[Col.PATH].fillna(self.get_highest_paths())
-
-    def get_highest_paths(self) -> pd.Series:
-        """Return, for each image, the path of the highest file among the image and its parents:
-        the file of the last image that has one, going from parent to parent. The value is missing
-        if none of them has a file."""
-        paths = self.df[Col.PATH]
-        if self.parent_imagery is None:
-            return paths
-        parent_paths = pd.Series(self.parent_imagery.get_highest_paths().to_numpy())
-        return self.df[Col.PARENT_IMAGE_ID].map(parent_paths).fillna(paths)
-
-    def get_ancestor(self, ancestor_type: type["Imagery"]) -> "Imagery":
-        """Return the nearest imagery table of ``ancestor_type`` (Sources, Tiles or Crops), going up
-        ``parent_imagery`` recursively: this table itself if it is one. Raises a ValueError if
-        there is none."""
-        table = self
-        while not isinstance(table, ancestor_type):
-            if table.parent_imagery is None:
-                raise ValueError(
-                    f"No {ancestor_type.__name__} above this {type(self).__name__} table"
-                )
-            table = table.parent_imagery
-        return table
-
-    def get_ancestor_ids(
-        self,
-        image_ids: Sequence[int],
-        ancestor_type: type["Imagery"],
-    ) -> pd.Series:
-        """Return, for each of these ``image_ids``, the id of the image it came from in the nearest
-        imagery table of ``ancestor_type`` (see ``get_ancestor``). For crops of tiles:
-        ``crops.get_ancestor_ids([0, 2], Tiles)`` gives the tiles of crops 0 and 2. Raises a
-        ValueError if there is no table of ``ancestor_type`` above this one."""
-        ids = pd.Series(image_ids)
-        table = self
-        while not isinstance(table, ancestor_type):
-            if table.parent_imagery is None:
-                raise ValueError(
-                    f"No {ancestor_type.__name__} above this {type(self).__name__} table"
-                )
-            ids = ids.map(pd.Series(table.df[Col.PARENT_IMAGE_ID].to_numpy()))
-            table = table.parent_imagery
-        return ids
+        """Return, for each image, the path of the file its pixels are read from: its own file if
+        it has one, otherwise the raster it was cut from (its ``source_path``). The value is
+        missing if the image has neither."""
+        return self.df[Col.PATH].fillna(self.df[Col.SOURCE_PATH])
 
 
 class Sources(Imagery):
     """Whole input rasters of one place, such as orthomosaics: several dates or modalities of it,
-    each with its own timestamp or modality. They have no parent, and are to be tiled together (see
-    ``grid_tiles``)."""
+    each with its own timestamp or modality. They are to be tiled together (see ``grid_tiles``)."""
 
-    def __init__(self, df: gpd.GeoDataFrame, parent_imagery: "Imagery | None" = None):
+    def __init__(self, df: gpd.GeoDataFrame):
         """Wrap ``df`` (see ``Imagery``). Raises a ValueError if two sources have the same
         timestamp and modality, or if a source doesn't overlap the first: other places are tiled
         separately."""
-        super().__init__(df, parent_imagery=parent_imagery)
+        super().__init__(df)
 
         # each source a different date or modality
         pairs = list(zip(df[Col.TIMESTAMP], df[Col.MODALITY]))
