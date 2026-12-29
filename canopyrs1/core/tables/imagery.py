@@ -193,6 +193,7 @@ class Tiles(Imagery):
 
 
 class Crops(Imagery):
-    """One image per object, cut around it: what the classifier reads."""
+    """The images cut around objects, one crop per object: what the classifier reads. Like a tile,
+    a crop has one row per source it is seen on, and these rows share its ``crop_id``."""
 
     id_column = Col.CROP_ID

@@ -32,6 +32,25 @@ def _on_source(raster, geometries, kind=GeomKind.BOX, **columns):
     )
 
 
+def _raster(path, gsd):
+    """Write a raster over the same ground as rgb_raster, in pixels of ``gsd`` metres, and return
+    its path."""
+    size = int(256 / gsd)
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        width=size,
+        height=size,
+        count=3,
+        dtype="uint8",
+        crs="EPSG:32618",
+        transform=from_origin(0, 256, gsd, gsd),
+    ) as dst:
+        dst.write(np.ones((3, size, size), dtype=np.uint8))
+    return path
+
+
 def _squares(crops):
     """Return each crop's (left, top, size), in CRS coordinates and pixels."""
     return [(g["transform"][2], g["transform"][5], g["width"]) for g in crops.df[Col.GEOREF]]
@@ -230,19 +249,7 @@ def test_crops_of_objects_on_tiles_without_a_source(tiles_dir):
 
 
 def test_crops_of_objects_at_two_dates_keep_the_objects_order(rgb_raster, tmp_path):
-    later = tmp_path / "later.tif"
-    with rasterio.open(
-        later,
-        "w",
-        driver="GTiff",
-        width=256,
-        height=256,
-        count=3,
-        dtype="uint8",
-        crs="EPSG:32618",
-        transform=from_origin(0, 256, 1, 1),
-    ) as dst:
-        dst.write(np.ones((3, 256, 256), dtype=np.uint8))
+    later = _raster(tmp_path / "later.tif", gsd=1.0)
     tiles = Tiles.from_paths([rgb_raster, later], timestamp=[2024, 2025])
     crowns = Objects.build(
         geometry=[box(90, 90, 110, 110), box(150, 150, 170, 170), box(92, 92, 112, 112)],
@@ -261,6 +268,93 @@ def test_crops_of_objects_at_two_dates_keep_the_objects_order(rgb_raster, tmp_pa
     # Each crown stays on the tile of its date, with its crop.
     assert list(cropped_objects.df[Col.TILE_ID]) == [1, 0, 0]
     assert list(cropped_objects.df[Col.CROP_ID]) == [0, 1, 2]
+
+
+# =============================================================================
+# Tiles on several sources
+# =============================================================================
+
+
+def _on_two_dates(rgb_raster, tmp_path, **columns):
+    """Return (tiles, objects): the one tile of rgb_raster (2024, 1 m pixels) and of a raster of
+    2025 in 2 m pixels, and two objects on it."""
+    later = _raster(tmp_path / "later.tif", gsd=2.0)
+    sources = Sources.from_paths([rgb_raster, later], timestamp=[2024, 2025])
+    tiles = grid_tiles(sources, tile_size=256)
+    objects = Objects.build(
+        geometry=[BOX, box(150, 150, 170, 170)],
+        geom_kind=GeomKind.BOX,
+        crs="EPSG:32618",
+        tile_id=0,
+        tiles=tiles,
+        columns=columns,
+    )
+    return tiles, objects
+
+
+def test_a_crop_has_a_row_per_source_of_its_tile(rgb_raster, tmp_path):
+    _, objects = _on_two_dates(rgb_raster, tmp_path)
+    crops, cropped_objects = object_crops(objects, tile_size=64)
+    assert list(crops.df[Col.CROP_ID]) == [0, 0, 1, 1]
+    assert list(crops.df[Col.SOURCE_ID]) == [0, 1, 0, 1]
+    assert list(crops.df[Col.TIMESTAMP]) == [2024, 2025, 2024, 2025]
+    later = str(tmp_path / "later.tif")
+    assert list(crops.df[Col.SOURCE_PATH]) == [str(rgb_raster), later] * 2
+    # The same ground, in each source's own pixels.
+    assert [g["width"] for g in crops.df[Col.GEOREF]] == [64, 32, 64, 32]
+    assert [g["transform"][0] for g in crops.df[Col.GEOREF]] == pytest.approx([1, 2, 1, 2])
+    assert crops.df.geometry[0].equals(box(68, 69, 132, 133))
+    assert crops.df.geometry[1].hausdorff_distance(crops.df.geometry[0]) < 1e-6
+    # One crop per object.
+    assert list(cropped_objects.df[Col.CROP_ID]) == [0, 1]
+
+
+def test_an_object_with_a_timestamp_is_cropped_at_its_date(rgb_raster, tmp_path):
+    _, objects = _on_two_dates(rgb_raster, tmp_path, **{Col.TIMESTAMP: [2025, None]})
+    crops, _ = object_crops(objects, tile_size=64)
+    # The second object, without one, is cropped at every date.
+    assert list(crops.df[Col.CROP_ID]) == [0, 1, 1]
+    assert list(crops.df[Col.TIMESTAMP]) == [2025, 2024, 2025]
+    # The squares are laid over the main source's pixels, even for a crop without a row on it.
+    assert [g["width"] for g in crops.df[Col.GEOREF]] == [32, 64, 32]
+
+
+def test_a_timestamp_the_tile_doesn_t_have(rgb_raster, tmp_path):
+    _, objects = _on_two_dates(rgb_raster, tmp_path, **{Col.TIMESTAMP: [2025, 1999]})
+    with pytest.raises(ValueError, match="a timestamp that none of their tile's rows has"):
+        object_crops(objects, tile_size=64)
+
+
+def test_another_main_source(rgb_raster, tmp_path):
+    _, objects = _on_two_dates(rgb_raster, tmp_path)
+    crops, _ = object_crops(objects, tile_size=32, main_source=1)
+    # 32 pixels of 2 m are 64 of 1 m.
+    assert [g["width"] for g in crops.df[Col.GEOREF]] == [64, 32, 64, 32]
+    with pytest.raises(ValueError, match="main_source 2 isn't a source of the tiles"):
+        object_crops(objects, tile_size=32, main_source=2)
+
+
+def test_a_main_source_is_a_source_id(rgb_raster, tmp_path):
+    # On the tile's 2025 row alone, the only source is source 1.
+    tiles, objects = _on_two_dates(rgb_raster, tmp_path)
+    objects = objects.select([0], tiles=tiles.select([1]))
+    crops, _ = object_crops(objects, tile_size=32, main_source=1)
+    assert list(crops.df[Col.SOURCE_ID]) == [1]
+    with pytest.raises(ValueError, match="main_source 0 isn't a source of the tiles"):
+        object_crops(objects, tile_size=32)
+
+
+def test_several_rows_without_a_source_id(rgb_raster):
+    tiles = Tiles.from_paths(rgb_raster).select([0, 0])
+    objects = Objects.build(
+        geometry=[BOX],
+        geom_kind=GeomKind.BOX,
+        crs="EPSG:32618",
+        tile_id=0,
+        tiles=tiles,
+    )
+    with pytest.raises(ValueError, match="need a source_id"):
+        object_crops(objects, tile_size=64)
 
 
 def test_crops_are_numbered_in_the_objects_order(rgb_raster):
