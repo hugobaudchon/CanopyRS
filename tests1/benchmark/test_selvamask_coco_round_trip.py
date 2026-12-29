@@ -24,8 +24,8 @@ def _read_and_write(path, tiles_dir, out, categories):
     """Read the COCO file at ``path``, write it again at ``out``, and return the new file."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # SelvaMask's own bbox and area: see test below
-        _, objects = read_coco(path, tiles_dir)
-    write_coco(objects, out, categories=categories, category_column=Col.CATEGORY_NAME)
+        tiles, objects = read_coco(path, tiles_dir)
+    write_coco(objects, tiles, out, categories=categories, category_column=Col.CATEGORY_NAME)
     return json.loads(out.read_text())
 
 

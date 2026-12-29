@@ -1,14 +1,21 @@
 """The objects table: boxes, masks and points, each found in an image."""
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 
 import geopandas as gpd
+import numpy as np
+import shapely
 
 from canopyrs1.core.constants import Col, GeomKind
-from canopyrs1.core.geometry.georef import crs_to_pixel, get_pixel_footprint, pixel_to_crs
+from canopyrs1.core.geometry.georef import (
+    Georef,
+    crs_to_pixel,
+    get_footprints,
+    get_pixel_footprint,
+    pixel_to_crs,
+)
 from canopyrs1.core.geometry.shapes import infer_geom_kind
-from canopyrs1.core.tables.contracts import Schema
-from canopyrs1.core.tables.imagery import Crops, Imagery, Tiles
+from canopyrs1.core.tables.imagery import Imagery, Tiles
 from canopyrs1.core.tables.table import Table
 from canopyrs1.core.types import CRSLike, Geometries, PathLike
 
@@ -17,35 +24,24 @@ class Objects(Table):
     """Holds a set of boxes, masks or points, one per row, with their geometry and kind (see
     GeomKind).
 
-    Each object points to the tile it is on, in ``tiles``, through ``tile_id``. Once crops are
-    cut around the objects (see ``object_crops``), each object also points to its crop in
-    ``crops``, through ``crop_id``. The objects stay on their tile.
+    An object says which tile it is on with its ``tile_id``, and, once a crop is cut around it (see
+    ``object_crops``), which one with its ``crop_id``. The functions that need these tiles or crops
+    are given their table.
+
+    On tiles with a CRS, an object's geometry is always in a CRS. On tiles without one, such as
+    plain images, it is in its tile's pixels.
 
     A step that makes objects from others (see ``select``) copies their columns, so a late step
-    finds a score made several steps before in its own table. ``instance_id`` is copied the same
-    way: it says which thing an object is, from one step to the next.
+    finds a score made several steps before in its own table. ``object_id`` is copied too: it says
+    which thing an object is, from one step to the next.
     """
 
     id_column = Col.OBJECT_ID
 
-    def __init__(
-        self,
-        df: gpd.GeoDataFrame,
-        tiles: Tiles | None = None,
-        crops: Crops | None = None,
-    ):
-        """Wrap ``df``, which must have the ``geom_kind`` and ``tile_id`` columns
-        (``build`` writes them), and the ``crop_id`` column if ``crops`` is given. Raises a
-        ValueError if a kind isn't one of GeomKind's, if ``tiles`` isn't a Tiles table, or if a
-        tile id or a crop id isn't in its table."""
-        if tiles is not None and not isinstance(tiles, Tiles):
-            raise ValueError(f"Objects are on tiles: got a {type(tiles).__name__} table")
-        df[Col.OBJECT_ID] = range(len(df))  # an object's id is its row number
+    def __init__(self, df: gpd.GeoDataFrame):
+        """Wrap ``df``, which must have the ``geom_kind`` and ``tile_id`` columns (``build`` writes
+        them). Raises a ValueError if a kind isn't one of GeomKind's."""
         super().__init__(df)
-        self.tiles = tiles
-        self.crops = crops
-        self._check_parent_ids(Col.TILE_ID, tiles)
-        self._check_parent_ids(Col.CROP_ID, crops)
         unknown = set(df[Col.GEOM_KIND].dropna()) - GeomKind.ALL
         if unknown:
             raise ValueError(
@@ -60,29 +56,47 @@ class Objects(Table):
         geom_kind: str | Sequence[str],
         crs: CRSLike | None = None,
         tile_id: int | Sequence[int] | None = None,
-        tiles: Tiles | None = None,
-        crop_id: int | Sequence[int] | None = None,
-        crops: Crops | None = None,
         columns: dict[str, object] | None = None,
     ) -> "Objects":
         """Return objects built from their ``geometry`` (in ``crs``, or in pixel coordinates if
-        None) and ``geom_kind``, with their tiles (``tile_id`` and ``tiles``), and, if crops
-        were cut around them, their ``crop_id`` and ``crops`` table. ``columns`` holds any other
-        column, by its Col name: ``{Col.DETECTOR_SCORE: scores}``. ``geom_kind``, the ids and each
-        column can be one value for every object, or one per object. Raises a ValueError if only
-        one of ``crop_id`` and ``crops`` is given."""
-        if (crop_id is None) != (crops is None):
-            raise ValueError("Give both crop_id and crops, or neither")
+        None), their ``geom_kind`` and the ``tile_id`` of their tile, if they are on one.
+        ``columns`` holds any other column, by its Col name: ``{Col.DETECTOR_SCORE: scores}``.
+        Every argument except ``geometry`` and ``crs`` can be one value for every object, or one
+        per object."""
         data = {
             Col.GEOMETRY: list(geometry),
             Col.GEOM_KIND: geom_kind,
             Col.TILE_ID: tile_id,
             **(columns or {}),
         }
-        if crops is not None:
-            data[Col.CROP_ID] = crop_id
-        df = gpd.GeoDataFrame(data, geometry=Col.GEOMETRY, crs=crs)
-        return cls(df, tiles=tiles, crops=crops)
+        return cls(gpd.GeoDataFrame(data, geometry=Col.GEOMETRY, crs=crs))
+
+    @classmethod
+    def build_from_pixels(
+        cls,
+        tiles: Tiles,
+        *,
+        geometry: Geometries,
+        geom_kind: str | Sequence[str],
+        tile_id: int | Sequence[int],
+        columns: dict[str, object] | None = None,
+    ) -> "Objects":
+        """Return objects built as ``build`` does, from a ``geometry`` in the pixels of their
+        tiles, as a model or a COCO file gives it. It is moved to the CRS of ``tiles``, if they
+        have one. Raises a ValueError if a ``tile_id`` isn't in ``tiles``, or if a tile has rows
+        with different pixel grids."""
+        objects = cls.build(
+            geometry=geometry,
+            geom_kind=geom_kind,
+            tile_id=tile_id,
+            columns=columns,
+        )
+        moved = objects.df.geometry.to_numpy().copy()
+        for georef, rows in objects._by_tile(tiles, one_pixel_grid=True):
+            if tiles.has_crs:
+                part = gpd.GeoSeries(pixel_to_crs(moved[rows], georef), crs=georef["crs"])
+                moved[rows] = part.to_crs(tiles.df.crs).to_numpy()
+        return cls(objects.df.set_geometry(gpd.GeoSeries(moved, crs=tiles.df.crs)))
 
     @classmethod
     def from_file(
@@ -96,10 +110,10 @@ class Objects(Table):
         Each object's kind is the file's ``geom_kind`` if it has that column, or else is found from
         its geometry (see ``infer_geom_kind``).
 
-        With ``tiles``, the objects are linked to the tiles they are on, through the file's
-        ``tile_id`` column, or, if it has none, to the only tile of ``tiles``. Raises a ValueError
-        if a kind is to be found and a geometry isn't a point or a polygon, or if ``tiles`` has
-        several tiles and the file doesn't say which one each object is on."""
+        With ``tiles``, each object is on one of them: the one of the file's ``tile_id`` column, or,
+        if it has none, the only tile of ``tiles``. Raises a ValueError if a kind is to be found and
+        a geometry isn't a point or a polygon, if a ``tile_id`` isn't in ``tiles``, or if ``tiles``
+        has several tiles and the file doesn't say which one each object is on."""
         # read the file, without changing a GeoDataFrame given
         if isinstance(path_or_gdf, gpd.GeoDataFrame):
             gdf = path_or_gdf.copy()
@@ -112,9 +126,9 @@ class Objects(Table):
             image_crs = tiles.df.crs if tiles is not None else None
             gdf[Col.GEOM_KIND] = infer_geom_kind(gdf.geometry, crs=gdf.crs, image_crs=image_crs)
 
-        # link the objects to the tiles
+        # the tile each object is on
         if Col.TILE_ID not in gdf.columns:
-            tile_ids = [] if tiles is None else tiles.df[tiles.id_column].unique()
+            tile_ids = [] if tiles is None else tiles.df[Col.TILE_ID].unique()
             if len(tile_ids) > 1:
                 raise ValueError(
                     f"The objects need a {Col.TILE_ID} column to say which of the "
@@ -122,85 +136,77 @@ class Objects(Table):
                 )
             # every object is on the only tile
             gdf[Col.TILE_ID] = tile_ids[0] if len(tile_ids) else None
-        return cls(gdf, tiles=tiles)
+        objects = cls(gdf)
+        if tiles is not None:
+            objects.check_ids(tiles)
+        return objects
 
     @classmethod
     def from_imagery(cls, imagery: Imagery) -> "Objects":
         """Return an objects table with one box per image of ``imagery`` (tiles or crops), covering
-        the whole image, in its pixel coordinates. Each box has its tile's ``tile_id``. A folder of
-        crops becomes the objects the classifier reads them for, one per crop, with its
-        ``crop_id`` and no tile."""
-        image_ids = imagery.df[imagery.id_column].to_list()
-        is_crops = isinstance(imagery, Crops)
+        the whole image, in the table's CRS, or in pixels if it has none. Each box has its tile's
+        ``tile_id``. A folder of crops becomes the objects the classifier reads them for, one per
+        crop, with its ``crop_id`` and no tile."""
+        georefs = imagery.df[Col.GEOREF]
+        if imagery.has_crs:
+            geometry = get_footprints(georefs, imagery.df.crs)
+        else:
+            geometry = [get_pixel_footprint(georef) for georef in georefs]
         return cls.build(
-            geometry=[get_pixel_footprint(georef) for georef in imagery.df[Col.GEOREF]],
+            geometry=geometry,
             geom_kind=GeomKind.BOX,
-            tile_id=None if is_crops else image_ids,
-            tiles=None if is_crops else imagery,
-            crop_id=image_ids if is_crops else None,
-            crops=imagery if is_crops else None,
+            crs=imagery.df.crs,
+            columns={imagery.id_column: imagery.df[imagery.id_column].to_list()},
         )
 
     def select(
         self,
-        object_ids: Sequence[int],
+        rows: Sequence[int],
         columns: dict[str, object] | None = None,
-        tile_id: int | Sequence[int] | None = None,
-        tiles: Tiles | None = None,
-        crop_id: int | Sequence[int] | None = None,
-        crops: Crops | None = None,
     ) -> "Objects":
-        """Return a table holding the objects ``object_ids`` of this one, with all their columns.
+        """Return a table holding the objects at the row positions ``rows`` of this one, in the
+        order asked. They are the same objects: each keeps its id and its other columns.
         ``columns`` sets other columns, by Col name, as in ``build``:
-        ``{Col.AGGREGATOR_SCORE: scores}``.
+        ``{Col.AGGREGATOR_SCORE: scores}``. Raises a ValueError if a position is outside this
+        table."""
+        return Objects(self._select_rows(rows, columns))
 
-        They stay on their tiles, unless ``tile_id`` puts them on others: their geometry must
-        then be in a CRS, or in the new tiles' pixels. ``tiles`` is the table their tiles are
-        found in, if it isn't this one's (a part of it, for example). They keep their crops,
-        unless ``crop_id`` and ``crops`` give them new ones. Raises a ValueError if only one of
-        ``crop_id`` and ``crops`` is given."""
-        if (crop_id is None) != (crops is None):
-            raise ValueError("Give both crop_id and crops, or neither")
-        rows = self._select_rows(object_ids, columns)
-
-        # the objects' tiles: the same ones, or others
-        if tile_id is not None:
-            rows[Col.TILE_ID] = tile_id
-        if tiles is None:
-            tiles = self.tiles
-
-        # the objects' crops: the same ones, or new ones
-        if crops is None:
-            crops = self.crops
-        else:
-            rows[Col.CROP_ID] = crop_id
-        return Objects(rows, tiles=tiles, crops=crops)
-
-    def schema(self) -> Schema:
-        """Return what these objects offer, as a Schema (see ``Table.schema``), with the type of
-        the imagery they were found in."""
-        schema = super().schema()
-        if self.tiles is not None:
-            schema.on = type(self.tiles)
-        return schema
-
-    def get_geometry_in_tile_coords(self, pixels: bool = False) -> gpd.GeoSeries:
-        """Return each object's geometry in its tile's CRS, or in its tile's pixels if ``pixels``
-        is True (those of the tile's first row, if it has several). Raises a ValueError if an
-        object has no tile."""
-        # check every object has a tile
-        if self.tiles is None or self.df[Col.TILE_ID].isna().any():
-            raise ValueError("Every object needs its tile: tiles and a tile_id")
-
-        # convert the objects of each tile with its georef
-        georefs = self.tiles.df.drop_duplicates(Col.TILE_ID).set_index(Col.TILE_ID)[Col.GEOREF]
+    def get_geometry_in_tile_coords(self, tiles: Tiles, pixels: bool = False) -> gpd.GeoSeries:
+        """Return each object's geometry in the CRS of its tile in ``tiles``, or in its tile's
+        pixels if ``pixels`` is True. Raises a ValueError if an object's tile isn't in ``tiles``, if
+        only one of the objects and ``tiles`` has a CRS, or if pixels are used and a tile has rows
+        with different pixel grids."""
+        if len(self) and self.has_crs != tiles.has_crs:
+            raise ValueError(
+                "Objects on tiles with a CRS need their geometry in a CRS, and objects on tiles "
+                "without one need it in pixels (see Objects.build_from_pixels)"
+            )
         geometry = self.df.geometry.to_numpy().copy()
-        for tile_id, rows in self.df.groupby(Col.TILE_ID).indices.items():
-            georef = georefs.loc[tile_id]
+        for georef, rows in self._by_tile(tiles, one_pixel_grid=pixels or not self.has_crs):
             part = geometry[rows]
             if self.has_crs:
                 part = gpd.GeoSeries(part, crs=self.df.crs).to_crs(georef["crs"]).to_numpy()
-                geometry[rows] = crs_to_pixel(part, georef) if pixels else part
+                if pixels:
+                    # without the rounding errors of the CRS: 1024, not 1023.99999998
+                    part = crs_to_pixel(part, georef)
+                    part = shapely.transform(part, lambda xy: xy.round(6) + 0.0)  # no -0.0
+                geometry[rows] = part
             else:
                 geometry[rows] = part if pixels else pixel_to_crs(part, georef)
         return gpd.GeoSeries(geometry, index=self.df.index)
+
+    def _by_tile(self, tiles: Tiles, one_pixel_grid: bool) -> Iterator[tuple[Georef, np.ndarray]]:
+        """Yield the georef of each tile the objects are on, with the row positions of its objects.
+        If ``one_pixel_grid``, raise a ValueError when a tile's rows don't share theirs; if not,
+        they may only share their CRS."""
+        self.check_ids(tiles)
+        tile_rows = tiles.df.groupby(Col.TILE_ID).indices
+        for tile_id, rows in self.df.groupby(Col.TILE_ID).indices.items():
+            georefs = tiles.df[Col.GEOREF].iloc[tile_rows[tile_id]].to_list()
+            pixel_grids = {(*g["transform"], g["width"], g["height"]) for g in georefs}
+            if one_pixel_grid and len(pixel_grids) > 1:
+                raise ValueError(
+                    f"The rows of tile {tile_id} have different pixel grids, so its pixels could "
+                    f"be those of any of them: keep one of its rows (see Tiles.select)"
+                )
+            yield georefs[0], rows

@@ -3,6 +3,7 @@ import warnings
 
 import numpy as np
 import pytest
+import rasterio
 from pycocotools import mask as coco_mask
 from pycocotools.coco import COCO
 from shapely.geometry import MultiPolygon, Point, Polygon, box
@@ -132,16 +133,17 @@ def test_pycocotools_reads_it(tmp_path):
 
 
 def _objects_on_tiles(tiles_dir, **columns):
-    """Return three objects in the pixels of the two tiles of ``tiles_dir``: two boxes on the
-    first tile, a round mask on the second, with ``columns``."""
+    """Return (objects, tiles): three objects on the two tiles of ``tiles_dir``, two boxes on the
+    first one and a round mask on the second, with ``columns``."""
     tiles = Tiles.from_image_dir(tiles_dir)
-    return Objects.build(
+    objects = Objects.build_from_pixels(
+        tiles,
         geometry=[box(10, 6, 30, 16), box(50, 50, 60, 70), Point(64, 64).buffer(10)],
         geom_kind=[GeomKind.BOX, GeomKind.BOX, GeomKind.MASK],
         tile_id=[0, 0, 1],
-        tiles=tiles,
         columns=columns,
     )
+    return objects, tiles
 
 
 def _read(path):
@@ -149,7 +151,8 @@ def _read(path):
 
 
 def test_a_coco_file(tiles_dir, tmp_path):
-    path = write_coco(_objects_on_tiles(tiles_dir), tmp_path / "out" / "coco.json", description="d")
+    objects, tiles = _objects_on_tiles(tiles_dir)
+    path = write_coco(objects, tiles, tmp_path / "out" / "coco.json", description="d")
     assert path == tmp_path / "out" / "coco.json"
     coco = _read(path)
     assert coco["info"]["description"] == "d" and coco["licenses"] == []
@@ -167,7 +170,7 @@ def test_a_coco_file(tiles_dir, tmp_path):
 
 def test_pycocotools_reads_the_file(tiles_dir, tmp_path):
     for rle in (False, True):
-        path = write_coco(_objects_on_tiles(tiles_dir), tmp_path / f"coco_{rle}.json", rle=rle)
+        path = write_coco(*_objects_on_tiles(tiles_dir), tmp_path / f"coco_{rle}.json", rle=rle)
         loaded = COCO(str(path))
         mask = loaded.annToMask(loaded.anns[3])
         if rle:  # exactly the pixels whose centre is inside
@@ -183,21 +186,20 @@ def test_objects_in_a_crs_are_moved_into_their_tile_s_pixels(tiles_dir, tmp_path
         geom_kind=GeomKind.BOX,
         crs=tiles.df.crs,
         tile_id=0,
-        tiles=tiles,
     )
-    annotation = _read(write_coco(objects, tmp_path / "coco.json"))["annotations"][0]
+    annotation = _read(write_coco(objects, tiles, tmp_path / "coco.json"))["annotations"][0]
     assert annotation["bbox"] == pytest.approx([10, 6, 20, 16])
 
 
 def test_images_without_objects_are_kept(tiles_dir, tmp_path):
     tiles = Tiles.from_image_dir(tiles_dir)
-    objects = Objects.build(
+    objects = Objects.build_from_pixels(
+        tiles,
         geometry=[box(0, 0, 5, 5)],
         geom_kind=GeomKind.BOX,
         tile_id=1,
-        tiles=tiles,
     )
-    coco = _read(write_coco(objects, tmp_path / "coco.json"))
+    coco = _read(write_coco(objects, tiles, tmp_path / "coco.json"))
     assert [image["file_name"] for image in coco["images"]] == ["tile_0.tif", "tile_1.tif"]
     assert coco["annotations"][0]["image_id"] == 2
 
@@ -212,22 +214,18 @@ def test_images_need_a_file_of_their_own(tmp_path):
         dtype="uint8",
     )
     windows = Tiles.build(georef=[georef])  # no file of its own
-    objects = Objects.build(
-        geometry=[box(0, 0, 5, 5)],
-        geom_kind=GeomKind.BOX,
-        tile_id=0,
-        tiles=windows,
-    )
+    objects = Objects.from_imagery(windows)
     with pytest.raises(ValueError, match="write the tiles to disk first"):
-        write_coco(objects, tmp_path / "coco.json")
+        write_coco(objects, windows, tmp_path / "coco.json")
 
 
 def test_scores_and_attributes_of_objects_made_from_others(tiles_dir, tmp_path):
-    detections = _objects_on_tiles(tiles_dir, **{Col.DETECTOR_SCORE: [0.9, np.nan, 0.7]})
+    detections, tiles = _objects_on_tiles(tiles_dir, **{Col.DETECTOR_SCORE: [0.9, np.nan, 0.7]})
     kept = detections.select([0, 1, 2], columns={"height_m": [12.5, np.nan, 20.0]})
     annotations = _read(
         write_coco(
             kept,
+            tiles,
             tmp_path / "coco.json",
             score_column=Col.DETECTOR_SCORE,
             attribute_columns=[Col.DETECTOR_SCORE, "height_m"],
@@ -245,36 +243,40 @@ TREES = [
 
 
 def test_categories_from_a_list(tiles_dir, tmp_path):
-    objects = _objects_on_tiles(tiles_dir, species=["Pinaceae", "PIMA", "Picea"])
+    objects, tiles = _objects_on_tiles(tiles_dir, species=["Pinaceae", "PIMA", "Picea"])
     coco = _read(
-        write_coco(objects, tmp_path / "coco.json", categories=TREES, category_column="species")
+        write_coco(
+            objects, tiles, tmp_path / "coco.json", categories=TREES, category_column="species"
+        )
     )
     assert coco["categories"] == TREES
     assert [a["category_id"] for a in coco["annotations"]] == [1, 2, 2]
 
 
 def test_a_category_not_in_the_list(tiles_dir, tmp_path):
-    objects = _objects_on_tiles(tiles_dir, species=["Pinaceae", "Quercus", None])
+    objects, tiles = _objects_on_tiles(tiles_dir, species=["Pinaceae", "Quercus", None])
     with pytest.warns(UserWarning, match=r"\['\(missing\)', 'Quercus'\] aren't known"):
         coco = _read(
-            write_coco(objects, tmp_path / "c.json", categories=TREES, category_column="species")
+            write_coco(
+                objects, tiles, tmp_path / "c.json", categories=TREES, category_column="species"
+            )
         )
     assert [a["category_id"] for a in coco["annotations"]] == [1, -1, -1]
 
 
 def test_a_list_of_one_category_without_a_column(tiles_dir, tmp_path):
     tree = [{"id": 1, "name": "tree", "supercategory": None}]
-    coco = _read(write_coco(_objects_on_tiles(tiles_dir), tmp_path / "c.json", categories=tree))
+    coco = _read(write_coco(*_objects_on_tiles(tiles_dir), tmp_path / "c.json", categories=tree))
     assert coco["categories"] == tree
     assert {a["category_id"] for a in coco["annotations"]} == {1}
 
 
 def test_categories_found_in_a_column(tiles_dir, tmp_path):
     # Numbered in the order of their names, the same from one run to the next.
-    objects = _objects_on_tiles(tiles_dir, species=["pine", "birch", "pine"])
+    objects, tiles = _objects_on_tiles(tiles_dir, species=["pine", "birch", "pine"])
     with warnings.catch_warnings():
         warnings.simplefilter("error")  # every name is known: no warning
-        coco = _read(write_coco(objects, tmp_path / "c.json", category_column="species"))
+        coco = _read(write_coco(objects, tiles, tmp_path / "c.json", category_column="species"))
     assert coco["categories"] == [
         {"id": 1, "name": "birch", "supercategory": ""},
         {"id": 2, "name": "pine", "supercategory": ""},
@@ -300,20 +302,22 @@ BAD_CATEGORIES = [
 
 @pytest.mark.parametrize("categories, message", BAD_CATEGORIES)
 def test_categories_that_aren_t_valid(categories, message, tiles_dir, tmp_path):
-    objects = _objects_on_tiles(tiles_dir, species=["a", "b", "a"])
+    objects, tiles = _objects_on_tiles(tiles_dir, species=["a", "b", "a"])
     with pytest.raises(ValueError, match=message):
-        write_coco(objects, tmp_path / "c.json", categories=categories, category_column="species")
+        write_coco(
+            objects, tiles, tmp_path / "c.json", categories=categories, category_column="species"
+        )
 
 
 def test_several_categories_without_a_column(tiles_dir, tmp_path):
     with pytest.raises(ValueError, match="which of the 2 categories"):
-        write_coco(_objects_on_tiles(tiles_dir), tmp_path / "c.json", categories=TREES)
+        write_coco(*_objects_on_tiles(tiles_dir), tmp_path / "c.json", categories=TREES)
 
 
 def test_an_annotation_is_on_the_image_of_its_tile_id(tiles_dir, tmp_path):
     tiles = Tiles.from_image_dir(tiles_dir).select([1, 0])  # tile 1 is the first image
     objects = Objects.from_imagery(tiles).select([0])  # the box on tile 1
-    coco = _read(write_coco(objects, tmp_path / "coco.json"))
+    coco = _read(write_coco(objects, tiles, tmp_path / "coco.json"))
     assert [image["file_name"] for image in coco["images"]] == ["tile_1.tif", "tile_0.tif"]
     assert coco["annotations"][0]["image_id"] == 1
 
@@ -321,13 +325,13 @@ def test_an_annotation_is_on_the_image_of_its_tile_id(tiles_dir, tmp_path):
 def test_a_tile_with_several_rows(tiles_dir, tmp_path):
     tiles = Tiles.from_image_dir(tiles_dir).select([0, 0])  # tile 0 twice
     with pytest.raises(ValueError, match="one image per tile"):
-        write_coco(Objects.from_imagery(tiles), tmp_path / "coco.json")
+        write_coco(Objects.from_imagery(tiles), tiles, tmp_path / "coco.json")
 
 
 def test_the_real_crop(real_raster, tmp_path):
     # One box covering the whole crop, in the crop's own file.
     tiles = Tiles.from_paths(real_raster)
-    coco = _read(write_coco(Objects.from_imagery(tiles), tmp_path / "coco.json"))
+    coco = _read(write_coco(Objects.from_imagery(tiles), tiles, tmp_path / "coco.json"))
     georef = tiles.df[Col.GEOREF][0]
     assert coco["images"][0]["file_name"] == real_raster.name
     assert coco["annotations"][0]["bbox"] == [0, 0, georef["width"], georef["height"]]
@@ -338,14 +342,28 @@ def test_the_real_crop(real_raster, tmp_path):
 # =============================================================================
 
 
+def test_images_without_a_crs_keep_their_objects_in_pixels(tmp_path):
+    with rasterio.open(
+        tmp_path / "plain.tif", "w", driver="GTiff", width=64, height=48, count=3, dtype="uint8"
+    ) as dst:
+        dst.write(np.ones((3, 48, 64), dtype=np.uint8))
+    tiles = Tiles.from_paths(tmp_path / "plain.tif")
+    objects = Objects.build_from_pixels(
+        tiles, geometry=[box(10, 20, 30, 40)], geom_kind=GeomKind.BOX, tile_id=0
+    )
+    _, back = read_coco(write_coco(objects, tiles, tmp_path / "coco.json"))
+    assert not back.has_crs and back.df.geometry[0].equals(box(10, 20, 30, 40))
+
+
 def test_read_back_what_was_written(tiles_dir, tmp_path):
-    objects = _objects_on_tiles(
+    objects, tiles = _objects_on_tiles(
         tiles_dir,
         species=["Pinaceae", "PIMA", "Picea"],
         **{Col.DETECTOR_SCORE: [0.9, 0.8, 0.7], "height_m": [12.5, 8.0, 20.0]},
     )
     path = write_coco(
         objects,
+        tiles,
         tiles_dir / "coco.json",  # next to its tiles: the default images_dir
         categories=TREES,
         category_column="species",
@@ -359,11 +377,11 @@ def test_read_back_what_was_written(tiles_dir, tmp_path):
         str(tiles_dir / "tile_0.tif"),
         str(tiles_dir / "tile_1.tif"),
     ]
-    assert back.tiles is tiles and not back.has_crs
+    assert back.df.crs == tiles.df.crs  # moved from the file's pixels to the tiles' CRS
     assert list(back.df[Col.TILE_ID]) == [0, 0, 1]
     assert list(back.df[Col.GEOM_KIND]) == [GeomKind.BOX, GeomKind.BOX, GeomKind.MASK]
     for got, expected in zip(back.df.geometry, objects.df.geometry):
-        assert got.hausdorff_distance(expected) < 1e-9
+        assert got.hausdorff_distance(expected) < 1e-5
     assert list(back.df[Col.CATEGORY_ID]) == [1, 2, 2]
     assert list(back.df[Col.CATEGORY_NAME]) == ["Pinaceae", "Picea", "Picea"]
     assert list(back.df[Col.SCORE]) == [0.9, 0.8, 0.7]
@@ -371,12 +389,14 @@ def test_read_back_what_was_written(tiles_dir, tmp_path):
 
 
 def test_read_rle(tiles_dir, tmp_path):
-    objects = _objects_on_tiles(tiles_dir)
-    _, back = read_coco(write_coco(objects, tmp_path / "coco.json", rle=True), tiles_dir)
+    objects, tiles = _objects_on_tiles(tiles_dir)
+    path = write_coco(objects, tiles, tmp_path / "coco.json", rle=True)
+    tiles, back = read_coco(path, tiles_dir)
+    in_pixels = back.get_geometry_in_tile_coords(tiles, pixels=True)
     # The mask comes back as its pixels, the boxes exactly.
     expected = polygon_to_mask(Point(64, 64).buffer(10), 128, 128)
-    assert np.array_equal(polygon_to_mask(back.df.geometry[2], 128, 128), expected)
-    assert back.df.geometry[0].equals(box(10, 6, 30, 16))
+    assert np.array_equal(polygon_to_mask(in_pixels[2], 128, 128), expected)
+    assert in_pixels[0].equals(box(10, 6, 30, 16))
 
 
 def test_annotations_without_a_segmentation_are_boxes(tiles_dir, tmp_path):
@@ -392,7 +412,8 @@ def test_annotations_without_a_segmentation_are_boxes(tiles_dir, tmp_path):
     path.write_text(json.dumps(coco))
     tiles, objects = read_coco(path, tiles_dir)
     assert len(tiles) == 1 and list(objects.df[Col.TILE_ID]) == [0, 0]
-    assert objects.df.geometry[0].equals(box(10, 20, 40, 60))
+    # In the CRS: tile_1.tif starts at x 128 and y 256, in 1 m pixels.
+    assert objects.df.geometry[0].equals(box(138, 196, 168, 236))
     assert (objects.df[Col.GEOM_KIND] == GeomKind.BOX).all()
     assert Col.SCORE not in objects.df.columns  # no annotation has one
 
@@ -410,7 +431,7 @@ def test_images_without_annotations(tiles_dir, tmp_path):
 
 
 def test_a_warning_when_boxes_and_areas_aren_t_those_of_the_segmentations(tiles_dir, tmp_path):
-    path = write_coco(_objects_on_tiles(tiles_dir), tmp_path / "coco.json")
+    path = write_coco(*_objects_on_tiles(tiles_dir), tmp_path / "coco.json")
     coco = _read(path)
     coco["annotations"][0]["area"] *= 1.1  # 10% larger than its segmentation's
     coco["annotations"][1]["bbox"][2] += 2  # 2 pixels wider

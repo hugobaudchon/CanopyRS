@@ -125,6 +125,7 @@ def _plain(value: object) -> object:
 
 def write_coco(
     objects: Objects,
+    tiles: Tiles,
     path: PathLike,
     *,
     description: str = "",
@@ -134,11 +135,11 @@ def write_coco(
     attribute_columns: Sequence[str] = (),
     rle: bool = False,
 ) -> Path:
-    """Write ``objects`` (boxes and masks) to a COCO file at ``path``, creating its folder if
-    needed, and return ``path``.
+    """Write ``objects`` (boxes and masks) and the ``tiles`` they are on to a COCO file at
+    ``path``, creating its folder if needed, and return ``path``.
 
-    - Images: every image of the objects' ``tiles``, in its order, with ids from 1. Each
-      must have its own file, whose name the COCO file holds: write the tiles to disk first.
+    - Images: every tile, in the table's order, with ids from 1. Each must have its own file, whose
+      name the COCO file holds: write the tiles to disk first.
     - Annotations: one per object, in its order, with ids from 1 (see ``encode_annotation``; RLE
       segmentations if ``rle``). ``score_column`` gives each one's score, and
       ``attribute_columns`` its ``other_attributes``.
@@ -149,14 +150,13 @@ def write_coco(
       Without a column, a list of one category is used for every object, and without a list
       either, a single "NoCategory".
 
-    Raises a ValueError if an object has no image, if an image has no file of its own, if a tile
-    has several rows (a COCO file has one image per tile), or if
-    ``categories`` isn't valid (a category without an id, name or supercategory, a name or an id
-    given twice, or several categories without a column).
+    Raises a ValueError if an object isn't on ``tiles``, if a tile has no file of its own or has
+    several rows (a COCO file has one image per tile), or if ``categories`` isn't valid (a category
+    without an id, name or supercategory, a name or an id given twice, or several categories
+    without a column).
     """
-    # put each object in its image's pixels
-    geometry = objects.get_geometry_in_tile_coords(pixels=True).to_list()
-    imagery = objects.tiles.df
+    # check the tiles
+    imagery = tiles.df
     if imagery[Col.PATH].isna().any():
         raise ValueError(
             "Every image of a COCO file needs a file of its own: write the tiles to disk first"
@@ -165,6 +165,9 @@ def write_coco(
         raise ValueError(
             "A COCO file has one image per tile: keep the tiles' rows on one source first"
         )
+
+    # put each object in its tile's pixels
+    geometry = objects.get_geometry_in_tile_coords(tiles, pixels=True).to_list()
 
     # the images
     georefs = imagery[Col.GEOREF].to_list()
@@ -261,9 +264,9 @@ def read_coco(path: PathLike, images_dir: PathLike | None = None) -> tuple[Tiles
 
     - Tiles: one per image, in the file's order, read from its file in ``images_dir`` (the COCO
       file's folder by default; see ``Imagery.from_paths``).
-    - Objects: one per annotation, in the file's order, in its image's pixels: its segmentation,
-      or its ``bbox`` if it has none. Their kind is found from their geometry (see
-      ``infer_geom_kind``). Each has its ``category_id``, its category's name
+    - Objects: one per annotation, in the file's order: its segmentation, or its ``bbox`` if it has
+      none, moved to the images' CRS if they have one. Their kind is found from their geometry in
+      pixels (see ``infer_geom_kind``). Each has its ``category_id``, its category's name
       (``category_name``), its ``score`` if the file gives one, and each of its
       ``other_attributes``, as columns.
 
@@ -304,11 +307,11 @@ def read_coco(path: PathLike, images_dir: PathLike | None = None) -> tuple[Tiles
     for key in sorted(attributes):
         columns[key] = [(a.get("other_attributes") or {}).get(key) for a in annotations]
 
-    objects = Objects.build(
+    objects = Objects.build_from_pixels(
+        tiles,
         geometry=geometry,
         geom_kind=infer_geom_kind(geometry),
         tile_id=[position[a["image_id"]] for a in annotations],
-        tiles=tiles,
         columns=columns,
     )
     return tiles, objects

@@ -67,18 +67,18 @@ def test_split_objects_with_their_tile():
         geometry=[box(0, 0, 5, 5)] * 5,
         geom_kind=GeomKind.BOX,
         tile_id=[4, 0, 2, 1, 3],
-        tiles=assigned,
         columns={Col.DETECTOR_SCORE: [0.1, 0.2, 0.3, 0.4, 0.5]},
     )
     folds = split_by_aoi(assigned, objects)
     train_tiles, train_objects = folds["train"]
     valid_tiles, valid_objects = folds["valid"]
 
-    # Each fold's objects are on its own tiles, with their score and their tile's id.
-    assert train_objects.tiles is train_tiles
+    # Each fold's objects are on its own tiles, with their score, tile and id.
+    train_objects.check_ids(train_tiles)
     assert list(train_objects.df[Col.DETECTOR_SCORE]) == [0.2, 0.4]
     assert list(train_objects.df[Col.TILE_ID]) == [0, 1]
-    assert valid_objects.tiles is valid_tiles
+    valid_objects.check_ids(valid_tiles)
+    assert list(valid_objects.df[Col.OBJECT_ID]) == [0, 2, 4]
     assert list(valid_objects.df[Col.DETECTOR_SCORE]) == [0.1, 0.3, 0.5]
     assert list(valid_objects.df[Col.TILE_ID]) == [4, 2, 3]
     # Every object is in exactly one fold.
@@ -91,7 +91,6 @@ def test_a_fold_without_objects():
         geometry=[box(0, 0, 5, 5)],
         geom_kind=GeomKind.BOX,
         tile_id=[0],
-        tiles=assigned,
     )
     folds = split_by_aoi(assigned, objects)
     assert len(folds["train"][1]) == 1 and len(folds["valid"][1]) == 0
@@ -99,9 +98,10 @@ def test_a_fold_without_objects():
 
 def test_objects_on_other_tiles():
     assigned = _assigned()
-    other = Objects.build(geometry=[box(0, 0, 1, 1)], geom_kind=GeomKind.BOX)
-    with pytest.raises(ValueError, match="must be on the tiles to split"):
-        split_by_aoi(assigned, other)
+    for tile_id in (None, 99):
+        other = Objects.build(geometry=[box(0, 0, 1, 1)], geom_kind=GeomKind.BOX, tile_id=tile_id)
+        with pytest.raises(ValueError, match="needs a tile_id that is in the Tiles"):
+            split_by_aoi(assigned, other)
 
 
 def test_no_tile():

@@ -15,7 +15,6 @@ def test_column_names():
         "CROP_ID": "crop_id",
         "MODALITY": "modality",
         "TIMESTAMP": "timestamp",
-        "INSTANCE_ID": "instance_id",
         "PATH": "path",
         "SOURCE_PATH": "source_path",
         "SOURCE_ID": "source_id",

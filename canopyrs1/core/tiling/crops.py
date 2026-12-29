@@ -15,7 +15,7 @@ import shapely
 from canopyrs1.core.constants import Col
 from canopyrs1.core.geometry.georef import Georef, crs_to_pixel, get_pixel_footprint, window_georef
 from canopyrs1.core.geometry.shapes import get_largest_part
-from canopyrs1.core.tables.imagery import Crops, Sources
+from canopyrs1.core.tables.imagery import Crops, Sources, Tiles
 from canopyrs1.core.tables.objects import Objects
 from canopyrs1.core.tiling.grid import get_georefs_on_sources, get_pixel_grid
 
@@ -80,6 +80,7 @@ def _tile_sources(tiles: pd.DataFrame, files: pd.Series) -> Sources:
 
 def object_crops(
     objects: Objects,
+    tiles: Tiles,
     *,
     tile_size: int | None,
     variable_size: bool = False,
@@ -102,7 +103,7 @@ def object_crops(
 
     The returned objects are the same ones, still on their tile, each with its ``crop_id``.
 
-    - ``objects``: the objects to cut crops around. Each one needs its tile.
+    - ``objects``, ``tiles``: the objects to cut crops around, and the tiles they are on.
     - ``tile_size``: the width and height of a crop on the main source, in pixels. With
       ``variable_size``, it is the largest size allowed, and None means no limit.
     - ``variable_size``: if True, each crop is just large enough to hold its object plus
@@ -120,7 +121,8 @@ def object_crops(
     - ``tile_size`` is missing or under 1 without ``variable_size``;
     - ``tile_size`` or ``min_tile_size`` is under 1, or ``pixel_buffer`` is negative, with
       ``variable_size``;
-    - an object has no tile, or an empty geometry, or a ``timestamp`` its tile doesn't have;
+    - an object isn't on ``tiles``, or has an empty geometry, or a ``timestamp`` its tile
+      doesn't have;
     - a tile has neither a file nor a source file, or several rows without a ``source_id``;
     - ``main_source`` isn't a source of the tiles;
     - ``ground_resolution`` or ``scale_factor`` can't be used (see ``grid_tiles``)."""
@@ -136,14 +138,13 @@ def object_crops(
         )
 
     # each object's geometry, in its tile's CRS
-    geometry = objects.get_geometry_in_tile_coords().to_numpy()
+    geometry = objects.get_geometry_in_tile_coords(tiles).to_numpy()
     if shapely.is_empty(geometry).any():
         raise ValueError("Some objects have an empty geometry: no crop can be centred on them")
 
     # the rows of each object's tile, at its date if it has one: its crop has a row for each
-    tiles = objects.tiles.df
-    rows_of_tile = tiles.groupby(Col.TILE_ID).indices
-    row_dates = tiles[Col.TIMESTAMP].to_numpy()
+    rows_of_tile = tiles.df.groupby(Col.TILE_ID).indices
+    row_dates = tiles.df[Col.TIMESTAMP].to_numpy()
     dates = objects.df.get(Col.TIMESTAMP, [None] * len(objects))
     object_rows = [
         [row for row in rows_of_tile[tile_id] if pd.isna(date) or row_dates[row] == date]
@@ -153,27 +154,27 @@ def object_crops(
         raise ValueError("Some objects have a timestamp that none of their tile's rows has")
 
     # the file each tile row is cut from: its source's, or else its own
-    files = tiles[Col.SOURCE_PATH].fillna(tiles[Col.PATH])
+    files = tiles.df[Col.SOURCE_PATH].fillna(tiles.df[Col.PATH])
     if files.isna().any():
         raise ValueError("Some tiles have neither a file nor a source file")
-    has_sources = Col.SOURCE_ID in tiles.columns
+    has_sources = Col.SOURCE_ID in tiles.df.columns
     if not has_sources and any(len(rows) > 1 for rows in object_rows):
         raise ValueError("Tiles with several rows need a source_id, to cut crops on each source")
-    row_sources = tiles[Col.SOURCE_ID].to_numpy() if has_sources else np.zeros(len(tiles), int)
+    row_sources = tiles.df[Col.SOURCE_ID].to_numpy() if has_sources else np.zeros(len(tiles), int)
 
     # the objects cut on the same pixel grid: all of them, or those of each file if the tiles have
     # no sources. The tiles of a group share their CRS
     groups = {}
-    for object_id, (row, *_) in enumerate(object_rows):
+    for k, (row, *_) in enumerate(object_rows):
         file = None if has_sources else files.iloc[row]
-        tile_crs = tiles[Col.GEOREF].iloc[row]["crs"]
-        groups.setdefault((file, tile_crs), []).append(object_id)
+        tile_crs = tiles.df[Col.GEOREF].iloc[row]["crs"]
+        groups.setdefault((file, tile_crs), []).append(k)
 
     georefs = [[] for _ in range(len(objects))]  # those of each object's crop, one per row
     kept = np.ones(len(objects), dtype=bool)
-    for (file, tile_crs), object_ids in groups.items():
+    for (file, tile_crs), group in groups.items():
         # the pixel grid, and each source's pixel size in it
-        sources = _tile_sources(tiles, files) if has_sources else Sources.from_paths(file)
+        sources = _tile_sources(tiles.df, files) if has_sources else Sources.from_paths(file)
         source_ids = sources.df[Col.SOURCE_ID].to_list()
         if main_source not in source_ids:
             raise ValueError(f"main_source {main_source} isn't a source of the tiles: {source_ids}")
@@ -183,14 +184,14 @@ def object_crops(
         )
 
         # the objects in pixels of the pixel grid
-        shapes = geometry[object_ids]
+        shapes = geometry[group]
         if tile_crs is not None and tile_crs != pixel_grid["crs"]:
             shapes = gpd.GeoSeries(shapes, crs=tile_crs).to_crs(pixel_grid["crs"]).to_numpy()
         shapes = crs_to_pixel(shapes, pixel_grid)
 
         # the objects too far outside the main source
         if min_intersection_ratio > 0:
-            kept[object_ids] = _share_inside(shapes, pixel_grid) >= min_intersection_ratio - 1e-9
+            kept[group] = _share_inside(shapes, pixel_grid) >= min_intersection_ratio - 1e-9
 
         # a square around each object
         squares = [
@@ -203,17 +204,17 @@ def object_crops(
         # a row per square and source of the object's tile
         pairs = [
             (i, source_ids.index(row_sources[row]))
-            for i, object_id in enumerate(object_ids)
-            for row in object_rows[object_id]
+            for i, k in enumerate(group)
+            for row in object_rows[k]
         ]
         on_sources = get_georefs_on_sources(squares, pairs, sources, pixel_sizes, main_row)
         for (i, _), georef in zip(pairs, on_sources):
-            georefs[object_ids[i]].append(georef)
+            georefs[group[i]].append(georef)
 
     # the crops, one per object kept, in the objects' order
-    kept_ids = np.flatnonzero(kept)
-    crop_rows = [(crop_id, row) for crop_id, k in enumerate(kept_ids) for row in object_rows[k]]
-    per_crop = tiles.iloc[[row for _, row in crop_rows]]
+    kept_rows = np.flatnonzero(kept)
+    crop_rows = [(crop_id, row) for crop_id, k in enumerate(kept_rows) for row in object_rows[k]]
+    per_crop = tiles.df.iloc[[row for _, row in crop_rows]]
     columns = {
         Col.CROP_ID: [crop_id for crop_id, _ in crop_rows],
         Col.BANDS: per_crop[Col.BANDS].to_list(),
@@ -221,7 +222,7 @@ def object_crops(
     if has_sources:
         columns[Col.SOURCE_ID] = per_crop[Col.SOURCE_ID].to_list()
     crops = Crops.build(
-        georef=[georef for k in kept_ids for georef in georefs[k]],
+        georef=[georef for k in kept_rows for georef in georefs[k]],
         source_path=files.loc[per_crop.index].to_list(),
         modality=per_crop[Col.MODALITY].to_list(),
         timestamp=per_crop[Col.TIMESTAMP].to_list(),
@@ -229,5 +230,5 @@ def object_crops(
     )
 
     # the same objects, each with its crop
-    cropped_objects = objects.select(kept_ids, crop_id=np.arange(len(kept_ids)), crops=crops)
+    cropped_objects = objects.select(kept_rows, columns={Col.CROP_ID: range(len(kept_rows))})
     return crops, cropped_objects

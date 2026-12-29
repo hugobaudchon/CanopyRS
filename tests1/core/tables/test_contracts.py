@@ -4,7 +4,7 @@ from shapely.geometry import box
 from canopyrs1.core.constants import Col, GeomKind
 from canopyrs1.core.geometry.georef import make_georef, window_georef
 from canopyrs1.core.tables.contracts import Need, Schema
-from canopyrs1.core.tables.imagery import Crops, Imagery, Sources, Tiles
+from canopyrs1.core.tables.imagery import Crops, Sources, Tiles
 from canopyrs1.core.tables.objects import Objects
 
 RASTER = make_georef(
@@ -28,7 +28,6 @@ def _pipeline_tables():
         geometry=[box(0, 0, 10, 10), box(20, 20, 30, 30)],
         geom_kind=GeomKind.BOX,
         tile_id=0,
-        tiles=tiles,
         columns={Col.DETECTOR_SCORE: [0.9, 0.8]},
     )
     masks = boxes.select(
@@ -43,9 +42,7 @@ def _pipeline_tables():
     crops = Crops.build(georef=[crop, crop], source_path="ortho.tif")
     classified = masks.select(
         [0, 1],
-        columns={Col.CLASSIFIER_SCORE: [0.5, 0.4]},
-        crop_id=[0, 1],
-        crops=crops,
+        columns={Col.CLASSIFIER_SCORE: [0.5, 0.4], Col.CROP_ID: [0, 1]},
     )
     return sources, tiles, boxes, masks, crops, classified
 
@@ -56,8 +53,8 @@ def _pipeline_tables():
 
 
 def test_a_schema_that_meets_the_need():
-    need = Need(Objects, columns=(Col.DETECTOR_SCORE,), has_crs=False, on=Tiles)
-    schema = Schema(columns={Col.DETECTOR_SCORE, Col.GEOMETRY}, has_crs=False, on=Tiles)
+    need = Need(Objects, columns=(Col.DETECTOR_SCORE,), has_crs=False)
+    schema = Schema(columns={Col.DETECTOR_SCORE, Col.GEOMETRY}, has_crs=False)
     assert need.check(schema) == []
     assert Need(Objects).check(Schema()) == []  # a bare type needs nothing more
 
@@ -84,33 +81,11 @@ def test_geometry_in_a_crs_or_in_pixels():
     assert Need(Objects).check(in_crs) == []  # either
 
 
-def test_the_imagery_objects_were_found_in():
-    on_tiles = Schema(on=Tiles)
-    assert Need(Objects, on=Tiles).check(on_tiles) == []
-    assert Need(Objects, on=(Tiles, Crops)).check(on_tiles) == []
-    assert Need(Objects, on=Imagery).check(on_tiles) == []  # any imagery
-    assert Need(Objects, on=Crops).check(on_tiles) == [
-        "Objects must be found in Crops, not in Tiles"
-    ]
-    assert Need(Objects, on=(Sources, Crops)).check(on_tiles) == [
-        "Objects must be found in Sources or Crops, not in Tiles"
-    ]
-
-
-def test_objects_without_images_are_found_in_none():
-    without_images = Schema()
-    assert Need(Objects, on=Imagery).check(without_images) == [
-        "Objects must be found in Imagery, but they have no images"
-    ]
-    assert Need(Objects).check(without_images) == []
-
-
 def test_every_problem_is_listed():
-    need = Need(Objects, columns=(Col.DETECTOR_SCORE,), has_crs=True, on=Crops)
-    assert need.check(Schema(has_crs=False, on=Tiles)) == [
+    need = Need(Objects, columns=(Col.DETECTOR_SCORE,), has_crs=True)
+    assert need.check(Schema(has_crs=False)) == [
         "Objects must have the column detector_score",
         "Objects must have their geometry in a CRS",
-        "Objects must be found in Crops, not in Tiles",
     ]
 
 
@@ -127,7 +102,6 @@ def test_an_unknown_crs_is_not_checked(has_crs):
 def test_the_schema_of_images():
     _, tiles, _, _, _, _ = _pipeline_tables()
     assert tiles.schema().has_crs is True
-    assert tiles.schema().on is None
     assert {Col.TILE_ID, Col.GEOREF, Col.GEOMETRY} <= tiles.schema().columns
 
 
@@ -142,40 +116,33 @@ def test_columns_without_values_are_not_offered():
 def test_the_schema_of_objects_found_on_tiles():
     _, _, boxes, _, _, _ = _pipeline_tables()
     schema = boxes.schema()
-    assert schema.on is Tiles
     assert schema.has_crs is False
-    assert Col.DETECTOR_SCORE in schema.columns
+    assert {Col.TILE_ID, Col.DETECTOR_SCORE} <= schema.columns
 
 
-def test_objects_made_from_others_offer_their_columns_and_imagery():
+def test_objects_made_from_others_offer_their_columns():
     _, _, _, masks, _, classified = _pipeline_tables()
     # The masks were made from the boxes: they have the boxes' score and tiles.
-    schema = masks.schema()
-    assert schema.on is Tiles
-    assert {Col.SEGMENTER_SCORE, Col.DETECTOR_SCORE} <= schema.columns
+    assert {Col.SEGMENTER_SCORE, Col.DETECTOR_SCORE, Col.TILE_ID} <= masks.schema().columns
     # One step later, still on their tiles, each with its crop.
-    schema = classified.schema()
-    assert schema.on is Tiles
-    assert {Col.CLASSIFIER_SCORE, Col.SEGMENTER_SCORE, Col.DETECTOR_SCORE} <= schema.columns
-    assert Col.CROP_ID in schema.columns
+    columns = classified.schema().columns
+    assert {Col.CLASSIFIER_SCORE, Col.SEGMENTER_SCORE, Col.DETECTOR_SCORE} <= columns
+    assert {Col.TILE_ID, Col.CROP_ID} <= columns
 
 
-def test_objects_without_imagery():
+def test_objects_without_a_tile():
     lone = Objects.build(geometry=[box(0, 0, 1, 1)], geom_kind=GeomKind.BOX)
-    schema = lone.schema()
-    assert schema.on is None
+    assert Col.TILE_ID not in lone.schema().columns
 
 
 def test_the_empty_tables_of_a_step_that_found_nothing():
     # An empty table offers the columns it has, so a step's checks pass on it.
-    _, tiles, _, _, _, _ = _pipeline_tables()
     empty = Objects.build(
         geometry=[],
         geom_kind=GeomKind.BOX,
-        tiles=tiles,
         columns={Col.DETECTOR_SCORE: []},
     )
-    need = Need(Objects, columns=(Col.DETECTOR_SCORE,), on=Tiles)
+    need = Need(Objects, columns=(Col.DETECTOR_SCORE, Col.TILE_ID))
     assert need.check(empty.schema()) == []
 
 

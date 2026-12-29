@@ -23,18 +23,11 @@ def _made_schema(need: Need, objects_read: Schema | None) -> Schema:
     """Return the Schema of the table a component promises in ``need`` (one of its
     ``produces``). ``objects_read`` is the Schema of the objects the component reads, if it makes
     these ones from them."""
-    if isinstance(need.on, tuple):
-        raise ValueError(
-            f"A component can't promise {need.data_type.__name__} found in one of several types: "
-            f"a tuple in on= is only for requires"
-        )
-    schema = Schema(columns=set(need.columns), has_crs=need.has_crs, on=need.on)
+    schema = Schema(columns=set(need.columns), has_crs=need.has_crs)
 
-    # objects made from objects keep their columns and their images, as at run time
+    # objects made from objects keep their columns, as at run time
     if objects_read is not None:
         schema.columns |= objects_read.columns
-        if need.on is None:
-            schema.on = objects_read.on
     return schema
 
 
@@ -43,7 +36,7 @@ def simulate(inputs: Sequence[Table], components: Sequence[object]) -> list[Simu
     running anything: one SimulatedStep per component. Each component reads the newest table of
     each type its ``requires`` asks for, and its ``produces`` describe the tables it makes. A
     component that reads objects makes its own from them (see ``Objects.select``): they also get
-    the columns of the objects read, and their images unless it says otherwise.
+    the columns of the objects read.
 
     Raises a ValueError at the first component whose needs aren't met, listing its problems one
     per line. Later components aren't checked, as their problems would often be caused by it."""

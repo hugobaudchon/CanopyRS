@@ -4,7 +4,7 @@ from shapely.geometry import box
 from canopyrs1.core.constants import Col, GeomKind
 from canopyrs1.core.geometry.georef import make_georef, window_georef
 from canopyrs1.core.tables.contracts import Need
-from canopyrs1.core.tables.imagery import Crops, Imagery, Sources, Tiles
+from canopyrs1.core.tables.imagery import Crops, Sources, Tiles
 from canopyrs1.core.tables.objects import Objects
 from canopyrs1.pipeline.simulate import simulate
 
@@ -20,16 +20,16 @@ class GridTilerizer:
 
 class Detector:
     requires = (Need(Tiles),)
-    produces = (Need(Objects, columns=(Col.DETECTOR_SCORE,), has_crs=False, on=Tiles),)
+    produces = (Need(Objects, columns=(Col.DETECTOR_SCORE, Col.TILE_ID), has_crs=False),)
 
 
 class Aggregator:
-    requires = (Need(Objects, columns=(Col.DETECTOR_SCORE,), on=Tiles), Need(Tiles))
+    requires = (Need(Objects, columns=(Col.DETECTOR_SCORE, Col.TILE_ID)), Need(Tiles))
     produces = (Need(Objects, columns=(Col.AGGREGATOR_SCORE,), has_crs=True),)
 
 
 class CropTilerizer:
-    requires = (Need(Objects, on=Imagery),)
+    requires = (Need(Objects, columns=(Col.TILE_ID,)), Need(Tiles))
     produces = (Need(Crops), Need(Objects, columns=(Col.CROP_ID,)))
 
 
@@ -64,8 +64,7 @@ def test_a_full_pipeline():
     objects = simulated[-1].after[Objects]
     # The classified objects have the score of every step, and are still on their tiles.
     assert {Col.DETECTOR_SCORE, Col.AGGREGATOR_SCORE, Col.CLASSIFIER_SCORE} <= objects.columns
-    assert Col.CROP_ID in objects.columns
-    assert objects.on is Tiles
+    assert {Col.TILE_ID, Col.CROP_ID} <= objects.columns
 
 
 def test_what_each_step_finds_before_it():
@@ -83,13 +82,13 @@ def test_cropped_objects_stay_on_their_tiles():
     # The crop tilerizer gives each object its crop, and leaves it on its tile.
     simulated = simulate([_sources()], FULL_PIPELINE[:4])
     objects = simulated[-1].after[Objects]
-    assert objects.on is Tiles and Col.CROP_ID in objects.columns
+    assert {Col.TILE_ID, Col.CROP_ID} <= objects.columns
 
 
 def test_objects_made_from_images_keep_nothing_of_the_objects_before():
     # A second detector reads the tiles only: its objects aren't made from the aggregated ones.
     simulated = simulate([_sources()], [*FULL_PIPELINE[:3], Detector()])
-    assert simulated[-1].after[Objects].columns == {Col.DETECTOR_SCORE}
+    assert simulated[-1].after[Objects].columns == {Col.DETECTOR_SCORE, Col.TILE_ID}
 
 
 def test_starting_from_other_tables():
@@ -101,20 +100,10 @@ def test_starting_from_other_tables():
         geometry=[box(0, 0, 10, 10)],
         geom_kind=GeomKind.BOX,
         tile_id=0,
-        tiles=tiles,
         columns={Col.DETECTOR_SCORE: [0.9]},
     )
     simulated = simulate([tiles, boxes], [Aggregator(), CropTilerizer(), Classifier()])
     assert simulated[0].before[Objects].columns >= {Col.DETECTOR_SCORE}
-
-
-def test_a_tuple_in_produces():
-    class Wrong:
-        requires = ()
-        produces = (Need(Objects, on=(Tiles, Crops)),)
-
-    with pytest.raises(ValueError, match="a tuple in on= is only for requires"):
-        simulate([], [Wrong()])
 
 
 # =============================================================================

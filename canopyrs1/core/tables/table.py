@@ -1,4 +1,4 @@
-"""The base of every table: a (Geo)DataFrame with an id column and links to parent tables."""
+"""The base of every table: a (Geo)DataFrame with an id column."""
 
 from collections.abc import Sequence
 
@@ -11,12 +11,11 @@ class Table:
     """A (Geo)DataFrame whose ``id_column`` says which thing each row is. The ids are given once: a
     table built without them numbers its rows from 0, and the tables made from it keep them.
 
-    A table can be linked to parent tables, the tables its rows came from. Each subclass sets its
-    parents in its ``__init__``, as plain attributes, and checks their ids with
-    ``_check_parent_ids``.
+    Tables point to each other by id only: a row that belongs to a row of another table has its id,
+    in a column of the same name (``check_ids`` checks they are there).
 
     A table's rows are never removed or reordered: a step that keeps some rows makes a new table
-    (see each table's ``select``). A parent id is the id of a row of the parent table.
+    (see each table's ``select``).
     """
 
     id_column = None
@@ -28,29 +27,31 @@ class Table:
             df[self.id_column] = range(len(df))
         self.df = df
 
-    def _check_parent_ids(self, column: str, parent: "Table | None") -> None:
-        """Raise a ValueError if an id in ``column`` isn't an id of ``parent``, the table these
-        ids point to. Does nothing if ``parent`` is None."""
-        if parent is None:
-            return
-        ids = self.df[column].dropna()
-        if not ids.isin(parent.df[parent.id_column]).all():
+    def check_ids(self, other: "Table") -> None:
+        """Raise a ValueError if a row of this table has no id of ``other``, or one that isn't in
+        it: ``objects.check_ids(tiles)`` checks each object's ``tile_id``."""
+        column = other.id_column
+        if column not in self.df.columns or not self.df[column].isin(other.df[column]).all():
             raise ValueError(
-                f"{type(self).__name__}.{column} has ids outside its parent "
-                f"{type(parent).__name__}"
+                f"Every row of {type(self).__name__} needs a {column} that is in the "
+                f"{type(other).__name__} given"
             )
 
-    def _select_rows(self, ids: Sequence[int], columns: dict[str, object] | None) -> pd.DataFrame:
-        """Return a copy of the rows ``ids``, with ``columns`` set: one value for every row, or
-        one per row. Raises a ValueError if an id isn't a row of this table, or if a column has
-        another number of values."""
-        ids = list(ids)
-        if ids and (min(ids) < 0 or max(ids) >= len(self.df)):
+    def _select_rows(
+        self,
+        positions: Sequence[int],
+        columns: dict[str, object] | None,
+    ) -> pd.DataFrame:
+        """Return a copy of the rows at ``positions``, with ``columns`` set: one value for every
+        row, or one per row. Raises a ValueError if a position is outside this table, or if a
+        column has another number of values."""
+        positions = list(positions)
+        if positions and (min(positions) < 0 or max(positions) >= len(self.df)):
             raise ValueError(
                 f"Can't select rows outside this {type(self).__name__} table, which has "
                 f"{len(self.df)} rows"
             )
-        rows = self.df.iloc[ids].reset_index(drop=True)
+        rows = self.df.iloc[positions].reset_index(drop=True)
         for column, values in (columns or {}).items():
             if pd.api.types.is_list_like(values) and len(values) != len(rows):
                 raise ValueError(
@@ -72,7 +73,7 @@ class Table:
 
     def schema(self) -> Schema:
         """Return what this table offers, as a Schema: its columns with values (see
-        ``has_column``) and whether it is in a CRS. Objects add the type of their images."""
+        ``has_column``) and whether it is in a CRS."""
         columns = {column for column in self.df.columns if self.has_column(column)}
         return Schema(columns=columns, has_crs=self.has_crs)
 

@@ -13,14 +13,13 @@ class Col:
     SOURCE_ID = "source_id"  # also on the tiles and crops cut from the source
     TILE_ID = "tile_id"  # shared by a tile's rows on several sources
     CROP_ID = "crop_id"
-    OBJECT_ID = "object_id"
+    OBJECT_ID = "object_id"  # shared by a tree's rows at several dates
     # An object also has the TILE_ID of the tile it is on, and the CROP_ID of the crop cut around
     # it, once crops are made.
 
     # Dates and modalities.
     MODALITY = "modality"  # see Modality
     TIMESTAMP = "timestamp"  # the acquisition date
-    INSTANCE_ID = "instance_id"  # in objects: which tree an object is, from step to step
 
     # Images.
     PATH = "path"  # the image's own file; empty for a window of its source file

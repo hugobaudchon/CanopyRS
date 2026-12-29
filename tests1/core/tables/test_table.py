@@ -15,11 +15,6 @@ class Parents(Table):
 class Children(Table):
     id_column = "child_id"
 
-    def __init__(self, df, parent_rows=None):
-        super().__init__(df)
-        self.parent_rows = parent_rows
-        self._check_parent_ids("parent_id", parent_rows)
-
 
 def _parents(n=3):
     return Parents(pd.DataFrame({"name": [f"p{i}" for i in range(n)]}))
@@ -32,36 +27,20 @@ def test_rows_without_ids_are_numbered():
     assert list(kept.df["parent_id"]) == [10, 7]
 
 
-def test_without_a_parent_its_ids_are_not_checked():
-    children = Children(pd.DataFrame({"parent_id": [99]}))
-    assert children.parent_rows is None
-
-
-def test_a_parent():
-    parents = _parents()
-    children = Children(pd.DataFrame({"parent_id": [0, 2, None]}), parent_rows=parents)
-    assert children.parent_rows is parents
-
-
-def test_no_parent():
-    children = Children(pd.DataFrame({"parent_id": [0]}))
-    assert children.parent_rows is None
-
-
-PARENT_IDS_OUTSIDE = [[0, 3], [-1, 0]]
-
-
-@pytest.mark.parametrize("parent_ids", PARENT_IDS_OUTSIDE)
-def test_a_parent_id_outside_the_parent_table(parent_ids):
-    with pytest.raises(ValueError, match="Children.parent_id has ids outside its parent Parents"):
-        Children(pd.DataFrame({"parent_id": parent_ids}), parent_rows=_parents())
-
-
-def test_a_parent_id_is_an_id_not_a_row_number():
+def test_ids_found_in_another_table():
+    # An id is found by its value, not as a row number.
     parents = Parents(pd.DataFrame({"parent_id": [10, 7]}))
-    Children(pd.DataFrame({"parent_id": [7, 10, 7]}), parent_rows=parents)
-    with pytest.raises(ValueError, match="Children.parent_id has ids outside its parent Parents"):
-        Children(pd.DataFrame({"parent_id": [0]}), parent_rows=parents)
+    Children(pd.DataFrame({"parent_id": [7, 10, 7]})).check_ids(parents)
+
+
+IDS_NOT_FOUND = [{"parent_id": [10, 0]}, {"parent_id": [10, None]}, {"name": ["a", "b"]}]
+
+
+@pytest.mark.parametrize("columns", IDS_NOT_FOUND)
+def test_ids_not_found_in_another_table(columns):
+    parents = Parents(pd.DataFrame({"parent_id": [10, 7]}))
+    with pytest.raises(ValueError, match="Every row of Children needs a parent_id that is in the"):
+        Children(pd.DataFrame(columns)).check_ids(parents)
 
 
 def test_has_column():

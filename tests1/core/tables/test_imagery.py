@@ -8,7 +8,7 @@ from affine import Affine
 from rasterio.errors import RasterioIOError
 from shapely.geometry import box
 
-from canopyrs1.core.constants import RGB_BANDS, Col, GeomKind, Modality
+from canopyrs1.core.constants import RGB_BANDS, Col, Modality
 from canopyrs1.core.geometry.georef import (
     get_footprint,
     make_georef,
@@ -16,7 +16,6 @@ from canopyrs1.core.geometry.georef import (
     window_georef,
 )
 from canopyrs1.core.tables.imagery import Crops, Imagery, Sources, Tiles
-from canopyrs1.core.tables.objects import Objects
 
 RASTER = make_georef(
     transform=[0.1, 0, 600000, 0, -0.1, 5040000],
@@ -109,24 +108,6 @@ def test_the_roles_are_separate_types_sharing_imagery():
     tiles = _tiles()
     assert isinstance(sources, Imagery) and isinstance(tiles, Imagery)
     assert not isinstance(tiles, Sources) and not isinstance(sources, Tiles)
-
-
-def test_objects_found_on_tiles():
-    tiles = _tiles()
-    boxes = Objects.build(
-        geometry=[box(0, 0, 10, 10), box(5, 5, 20, 20)],
-        geom_kind=GeomKind.BOX,
-        tile_id=[1, 3],
-        tiles=tiles,
-    )
-    assert boxes.tiles is tiles
-    with pytest.raises(ValueError, match="tile_id has ids outside its parent Tiles"):
-        Objects.build(
-            geometry=[box(0, 0, 1, 1)],
-            geom_kind=GeomKind.BOX,
-            tile_id=[4],
-            tiles=tiles,
-        )
 
 
 # =============================================================================

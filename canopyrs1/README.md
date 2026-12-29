@@ -31,16 +31,54 @@ From the lowest layer to the highest. Two rules:
 | `training/` | Training, one trainer per framework |
 | `installers/`, `tools/`, `doctor.py`, `cli.py` | Command-line entry points |
 
+## The tables
+
+Everything a pipeline works on is in four flat tables. Each has one id, which says which thing a
+row is. Rows with the same id are the same thing on another date or modality.
+
+| Table | One row is | Id | Also has |
+|---|---|---|---|
+| `Sources` | one raster of the site (one date, one modality) | `source_id` | |
+| `Tiles` | one tile on one source | `tile_id` | `source_id` |
+| `Crops` | one crop on one source | `crop_id` | `source_id` |
+| `Objects` | one box, mask or point | `object_id` | `tile_id`, `crop_id` |
+
+- **Links.** A table points to another by id only: an object has the `tile_id` of the tile it is on,
+  and the `crop_id` of the crop cut around it, once crops are made. A function that needs the tiles
+  is given them: `object_crops(objects, tiles, ...)`.
+- **Ids are given once.** They are numbered from 0 when a table is made without them, and every later
+  step copies them. They aren't row numbers: after a `select`, tile 5 can be the first row.
+- **Pixels.** An image's pixels are read from its `path` (its own file), or else from its
+  `source_path` (the raster it was cut from).
+- **Geometry.** On tiles with a CRS, objects are in a CRS, always: what a model finds in pixels is
+  moved right away (`Objects.build_from_pixels`). On tiles without one, such as plain images, objects
+  are in their tile's pixels. A table never mixes images with and without a CRS.
+
+## The pipeline's rule
+
+Each step says which tables and columns it reads. A pipeline is valid if every step finds them; there
+is no other rule on the order of the steps.
+
+| Step | Reads | Makes |
+|---|---|---|
+| Grid tiler | sources | tiles |
+| Detector | tiles | objects with `tile_id` |
+| Prompted segmenter | tiles, objects with `tile_id` | objects |
+| Aggregator | objects with `tile_id` | objects |
+| Cropper | tiles, objects with `tile_id` | crops, objects with `crop_id` |
+| Classifier | crops, objects with `crop_id` | objects |
+
 ## Words used in the code
 
 | Word | Meaning |
 |---|---|
+| **source** | A whole input raster of the site |
+| **tile** | A window on the ground, where a model looks |
+| **crop** | A window around one object |
 | **image** | One row of `Sources`, `Tiles` or `Crops` |
-| **on disk** | The image has its own file (`path`) |
-| **window** | An image with no file of its own; its pixels are read from a parent's file |
-| **instance** | What rows with the same `instance_id` share: they show the same thing, such as one tree at several dates, or one area in several modalities |
-| **georef** | The dict every image row holds (`Col.GEOREF`): where its pixels are on the ground (transform, CRS, width, height) and what they hold (band count, dtype, nodata). See `core/geometry/georef.py` |
 | **object** | One row of `Objects`: a box, a mask or a point |
-| **parent** | The row a row came from: a tile's source, a crop's tile, an object's image, a mask's box. An object has two: the image it was found in (`parent_imagery`) and the object it was made from (`parent_objects`) |
-| **link** | A pointer from one table to its parent table (`parent_imagery`, `parent_objects`), through a `parent_<row>_id` column |
-| **history** | The chain of objects an object was made from, following `parent_object_id` |
+| **on disk** | The image has its own file (`path`) |
+| **window** | An image with no file of its own; its pixels are read from its `source_path` |
+| **georef** | The dict every image row holds (`Col.GEOREF`): where its pixels are on the ground (transform, CRS, width, height) and what they hold (band count, dtype, nodata). See `core/geometry/georef.py` |
+| **main source** | The source whose pixels the tiles and crops are laid over. The other sources show the same ground at their own pixel size |
+| **pixel grid** | Where an image's pixels are: its transform, width and height |
