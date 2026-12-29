@@ -36,6 +36,32 @@ def test_build_with_their_ids():
     assert list(trees.df[Col.OBJECT_ID]) == [7, 7, 9]
 
 
+REPEATED_OBJECTS = [
+    {Col.OBJECT_ID: [7, 7]},  # no date
+    {Col.OBJECT_ID: [7, 7], Col.TIMESTAMP: [None, None]},
+    {Col.OBJECT_ID: [7, 7], Col.TIMESTAMP: [2024, 2024]},
+    {Col.OBJECT_ID: [7, 7], Col.TIMESTAMP: [2024, 2024], Col.MODALITY: ["rgb", "rgb"]},
+]
+
+
+@pytest.mark.parametrize("columns", REPEATED_OBJECTS)
+def test_the_same_object_twice(columns):
+    # Two pieces of a label on two tiles, for example: they are two objects.
+    with pytest.raises(ValueError, match=r"several rows with the same object_id.*\[7\]"):
+        Objects.build(
+            geometry=[box(0, 0, 1, 1)] * 2,
+            geom_kind=GeomKind.BOX,
+            tile_id=[0, 1],
+            columns=columns,
+        )
+
+
+def test_an_object_seen_in_two_modalities():
+    columns = {Col.OBJECT_ID: [7, 7], Col.MODALITY: ["rgb", "lidar"]}
+    tree = Objects.build(geometry=[box(0, 0, 1, 1)] * 2, geom_kind=GeomKind.BOX, columns=columns)
+    assert len(tree) == 2
+
+
 def test_build_nothing():
     empty = Objects.build(geometry=[], geom_kind=GeomKind.BOX)
     assert len(empty) == 0
@@ -140,10 +166,11 @@ def test_objects_without_their_tile():
 
 
 def test_objects_find_their_tile_by_its_id():
-    # Tile 7 has a row on each of two sources, and comes before tile 3 in the table.
+    # Tile 7 has a row at each of two dates, and comes before tile 3 in the table.
     georefs = _two_zones()[1].df[Col.GEOREF]
     tiles = Tiles.build(
         georef=[georefs[0], georefs[0], georefs[2]],
+        timestamp=[0, 1, 0],
         columns={Col.TILE_ID: [7, 7, 3]},
     )
     objects = Objects.build_from_pixels(
@@ -158,9 +185,10 @@ def test_objects_find_their_tile_by_its_id():
 
 
 def test_a_tile_with_two_pixel_grids_has_no_pixels():
-    # The same ground at 0.1 m and at 0.2 m.
+    # The same ground at two dates, at 0.1 m and at 0.2 m.
     tiles = Tiles.build(
         georef=[ZONE_18, resize_georef(ZONE_18, 1024, 1024)],
+        timestamp=[0, 1],
         columns={Col.TILE_ID: [0, 0]},
     )
     kwargs = dict(geometry=[box(700010, 5039989, 700011, 5039990)], geom_kind=GeomKind.BOX)

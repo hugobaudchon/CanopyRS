@@ -190,6 +190,7 @@ class Tiles(Imagery):
     (a date, a modality), and these rows share its ``tile_id``."""
 
     id_column = Col.TILE_ID
+    view_columns = (Col.SOURCE_ID, Col.TIMESTAMP, Col.MODALITY)
 
 
 class Crops(Imagery):
@@ -197,3 +198,4 @@ class Crops(Imagery):
     a crop has one row per source it is seen on, and these rows share its ``crop_id``."""
 
     id_column = Col.CROP_ID
+    view_columns = (Col.SOURCE_ID, Col.TIMESTAMP, Col.MODALITY)

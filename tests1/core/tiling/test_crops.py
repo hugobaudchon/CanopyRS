@@ -253,7 +253,8 @@ def test_crops_of_objects_at_two_dates_keep_the_objects_order(rgb_raster, tmp_pa
         geom_kind=GeomKind.BOX,
         crs="EPSG:32618",
         tile_id=[1, 0, 0],
-        columns={Col.OBJECT_ID: [7, 9, 7]},  # the first and last are the same crown
+        # the first and last are the same crown, at two dates
+        columns={Col.OBJECT_ID: [7, 9, 7], Col.TIMESTAMP: [2025, 2024, 2024]},
     )
     crops, cropped_objects = object_crops(crowns, tiles, tile_size=64)
     assert list(crops.df[Col.SOURCE_PATH]) == [str(later), str(rgb_raster), str(rgb_raster)]
@@ -341,7 +342,7 @@ def test_a_main_source_is_a_source_id(rgb_raster, tmp_path):
 
 
 def test_several_rows_without_a_source_id(rgb_raster):
-    tiles = Tiles.from_paths(rgb_raster).select([0, 0])
+    tiles = Tiles.from_paths(rgb_raster).select([0, 0], columns={Col.TIMESTAMP: [0, 1]})
     objects = Objects.build(
         geometry=[BOX],
         geom_kind=GeomKind.BOX,

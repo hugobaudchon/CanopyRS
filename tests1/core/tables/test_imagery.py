@@ -110,6 +110,22 @@ def test_the_roles_are_separate_types_sharing_imagery():
     assert not isinstance(tiles, Sources) and not isinstance(sources, Tiles)
 
 
+@pytest.mark.parametrize("images", [Tiles, Crops])
+def test_the_same_image_twice(images):
+    id_column = images.id_column
+    ids = {id_column: [7, 7]}
+    with pytest.raises(ValueError, match=f"several rows with the same {id_column}"):
+        images.build(georef=[RASTER, RASTER], columns={**ids, Col.SOURCE_ID: [0, 0]})
+    assert len(images.build(georef=[RASTER, RASTER], columns={**ids, Col.SOURCE_ID: [0, 1]})) == 2
+
+
+def test_the_same_source_twice():
+    with pytest.raises(ValueError, match="several rows with the same source_id"):
+        Sources.build(
+            georef=[RASTER, RASTER], timestamp=[0, 1], columns={Col.SOURCE_ID: [3, 3]}
+        )
+
+
 # =============================================================================
 # get_disk_paths
 # =============================================================================
@@ -347,10 +363,10 @@ def test_selected_images_keep_their_file_and_their_source_file():
 
 
 def test_select_the_same_image_twice():
-    tiles = _tiles()
-    kept = tiles.select([2, 2])
-    assert list(kept.df[Col.TILE_ID]) == [2, 2]
-    assert list(kept.df[Col.GEOREF]) == [tiles.df[Col.GEOREF][2]] * 2
+    with pytest.raises(ValueError, match="several rows with the same tile_id"):
+        _tiles().select([2, 2])
+    # With a new id each, they are two tiles.
+    assert len(_tiles().select([2, 2], columns={Col.TILE_ID: [0, 1]})) == 2
 
 
 def test_select_with_new_columns():

@@ -37,6 +37,7 @@ class Objects(Table):
     """
 
     id_column = Col.OBJECT_ID
+    view_columns = (Col.TIMESTAMP, Col.MODALITY)
 
     def __init__(self, df: gpd.GeoDataFrame):
         """Wrap ``df``, which must have the ``geom_kind`` and ``tile_id`` columns (``build`` writes

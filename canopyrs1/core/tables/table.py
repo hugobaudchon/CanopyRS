@@ -19,12 +19,21 @@ class Table:
     """
 
     id_column = None
+    view_columns = ()  # what tells apart rows with the same id, such as their date
 
     def __init__(self, df: pd.DataFrame):
         """Wrap ``df``, numbering its rows from 0 in ``id_column`` if it doesn't have that column
-        yet."""
+        yet. Raises a ValueError if two rows have the same id and the same ``view_columns``: they
+        would be the same thing twice."""
         if self.id_column not in df.columns:
             df[self.id_column] = range(len(df))
+        key = [self.id_column, *(column for column in self.view_columns if column in df.columns)]
+        repeated = df.loc[df.duplicated(key), self.id_column].unique().tolist()
+        if repeated:
+            raise ValueError(
+                f"{type(self).__name__} has several rows with the same {', '.join(key)}, for the "
+                f"{self.id_column} {repeated[:5]}: give each thing its own {self.id_column}"
+            )
         self.df = df
 
     def check_ids(self, other: "Table") -> None:

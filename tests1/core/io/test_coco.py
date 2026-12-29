@@ -323,7 +323,8 @@ def test_an_annotation_is_on_the_image_of_its_tile_id(tiles_dir, tmp_path):
 
 
 def test_a_tile_with_several_rows(tiles_dir, tmp_path):
-    tiles = Tiles.from_image_dir(tiles_dir).select([0, 0])  # tile 0 twice
+    # Tile 0 at two dates.
+    tiles = Tiles.from_image_dir(tiles_dir).select([0, 0], columns={Col.TIMESTAMP: [0, 1]})
     with pytest.raises(ValueError, match="one image per tile"):
         write_coco(Objects.from_imagery(tiles), tiles, tmp_path / "coco.json")
 

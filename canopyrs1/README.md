@@ -48,6 +48,8 @@ row is. Rows with the same id are the same thing on another date or modality.
   is given them: `object_crops(objects, tiles, ...)`.
 - **Ids are given once.** They are numbered from 0 when a table is made without them, and every later
   step copies them. They aren't row numbers: after a `select`, tile 5 can be the first row.
+- **Nothing is there twice.** Rows with the same id differ by their source, date or modality. Every
+  table checks it when it is made: two detections of one tree have two ids, until they are merged.
 - **Pixels.** An image's pixels are read from its `path` (its own file), or else from its
   `source_path` (the raster it was cut from).
 - **Geometry.** On tiles with a CRS, objects are in a CRS, always: what a model finds in pixels is
