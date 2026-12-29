@@ -19,37 +19,31 @@ class SimulatedStep:
     after: dict[type, Schema]
 
 
-def _made_schema(need: Need, before: dict[type, Schema]) -> Schema:
+def _made_schema(need: Need, objects_read: Schema | None) -> Schema:
     """Return the Schema of the table a component promises in ``need`` (one of its
-    ``produces``), ``before`` holding the newest table of each type before the component."""
+    ``produces``). ``objects_read`` is the Schema of the objects the component reads, if it makes
+    these ones from them."""
     if isinstance(need.on, tuple):
         raise ValueError(
             f"A component can't promise {need.data_type.__name__} found in one of several types: "
             f"a tuple in on= is only for requires"
         )
-    schema = Schema(
-        columns=set(need.columns),
-        links=set(need.links),
-        has_crs=need.has_crs,
-        on=need.on,
-    )
+    schema = Schema(columns=set(need.columns), has_crs=need.has_crs, on=need.on)
 
-    # objects made from objects keep their history, as at run time
-    history = before.get(Objects)
-    if need.data_type is Objects and "parent_objects" in need.links and history is not None:
-        if "parent_imagery" not in need.links:
-            schema.on = history.on
-        schema.columns |= history.columns
-        schema.links |= history.links
+    # objects made from objects keep their columns and their images, as at run time
+    if objects_read is not None:
+        schema.columns |= objects_read.columns
+        if need.on is None:
+            schema.on = objects_read.on
     return schema
 
 
 def simulate(inputs: Sequence[Table], components: Sequence[object]) -> list[SimulatedStep]:
     """Return what running ``components`` on the ``inputs`` tables would look like, without
     running anything: one SimulatedStep per component. Each component reads the newest table of
-    each type its ``requires`` asks for, and its ``produces`` describe the tables it makes. Objects
-    linked to ``parent_objects`` were made from the newest Objects before them, so they also get
-    those objects' columns, links and imagery.
+    each type its ``requires`` asks for, and its ``produces`` describe the tables it makes. A
+    component that reads objects makes its own from them (see ``Objects.select``): they also get
+    the columns of the objects read, and their images unless it says otherwise.
 
     Raises a ValueError at the first component whose needs aren't met, listing its problems one
     per line. Later components aren't checked, as their problems would often be caused by it."""
@@ -77,7 +71,10 @@ def simulate(inputs: Sequence[Table], components: Sequence[object]) -> list[Simu
             raise ValueError(f"Step {number}, {name}, can't run:\n{problems}")
 
         # describe what the component makes
+        reads_objects = any(need.data_type is Objects for need in component.requires)
         for need in component.produces:
-            available[need.data_type] = _made_schema(need, before)
+            from_objects = need.data_type is Objects and reads_objects
+            objects_read = before[Objects] if from_objects else None
+            available[need.data_type] = _made_schema(need, objects_read)
         simulated.append(SimulatedStep(component, before, dict(available)))
     return simulated

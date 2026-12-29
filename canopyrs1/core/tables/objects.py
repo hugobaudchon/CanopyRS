@@ -182,7 +182,6 @@ class Objects(Table):
         the imagery they were found in."""
         schema = super().schema()
         if self.parent_imagery is not None:
-            schema.links.add("parent_imagery")
             schema.on = type(self.parent_imagery)
         return schema
 

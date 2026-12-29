@@ -276,7 +276,7 @@ def test_one_object_per_crop(tiles_dir):
     for got, footprint in zip(objects.get_geometry_in_image_coords(), crops.df.geometry):
         assert _same(got, footprint)
     # What the classifier needs.
-    assert Need(Objects, links=("parent_imagery",), on=Crops).check(objects.schema()) == []
+    assert Need(Objects, columns=(Col.CROP_ID,)).check(objects.schema()) == []
 
 
 def test_one_object_per_crop_has_it_as_its_crop(tiles_dir):

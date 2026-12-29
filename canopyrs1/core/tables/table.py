@@ -70,7 +70,7 @@ class Table:
 
     def schema(self) -> Schema:
         """Return what this table offers, as a Schema: its columns with values (see
-        ``has_column``) and whether it is in a CRS. Subclasses add their links."""
+        ``has_column``) and whether it is in a CRS. Objects add the type of their images."""
         columns = {column for column in self.df.columns if self.has_column(column)}
         return Schema(columns=columns, has_crs=self.has_crs)
 

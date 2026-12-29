@@ -4,7 +4,7 @@ from shapely.geometry import box
 from canopyrs1.core.constants import Col, GeomKind
 from canopyrs1.core.geometry.georef import make_georef, window_georef
 from canopyrs1.core.tables.contracts import Need
-from canopyrs1.core.tables.imagery import Crops, Sources, Tiles
+from canopyrs1.core.tables.imagery import Crops, Imagery, Sources, Tiles
 from canopyrs1.core.tables.objects import Objects
 from canopyrs1.pipeline.simulate import simulate
 
@@ -15,62 +15,27 @@ from canopyrs1.pipeline.simulate import simulate
 
 class GridTilerizer:
     requires = (Need(Sources),)
-    produces = (Need(Tiles, links=("parent_imagery",)),)
+    produces = (Need(Tiles),)
 
 
 class Detector:
     requires = (Need(Tiles),)
-    produces = (
-        Need(
-            Objects,
-            columns=(Col.DETECTOR_SCORE,),
-            links=("parent_imagery",),
-            has_crs=False,
-            on=Tiles,
-        ),
-    )
+    produces = (Need(Objects, columns=(Col.DETECTOR_SCORE,), has_crs=False, on=Tiles),)
 
 
 class Aggregator:
-    requires = (
-        Need(Objects, columns=(Col.DETECTOR_SCORE,), links=("parent_imagery",), on=Tiles),
-        Need(Tiles),
-    )
-    produces = (
-        Need(
-            Objects,
-            columns=(Col.AGGREGATOR_SCORE,),
-            links=("parent_imagery", "parent_objects"),
-            has_crs=True,
-            on=Tiles,
-        ),
-    )
+    requires = (Need(Objects, columns=(Col.DETECTOR_SCORE,), on=Tiles), Need(Tiles))
+    produces = (Need(Objects, columns=(Col.AGGREGATOR_SCORE,), has_crs=True),)
 
 
 class CropTilerizer:
-    requires = (Need(Objects, links=("parent_imagery",)),)
-    produces = (
-        Need(Crops, links=("parent_imagery",)),
-        Need(
-            Objects,
-            links=("parent_imagery", "parent_objects"),
-            has_crs=True,
-            on=Crops,
-        ),
-    )
+    requires = (Need(Objects, on=Imagery),)
+    produces = (Need(Crops), Need(Objects, columns=(Col.CROP_ID,)))
 
 
 class Classifier:
-    requires = (Need(Objects, links=("parent_imagery",), on=Crops),)
-    # Its objects are linked to the ones it classified only: they find their crops through them.
-    produces = (Need(Objects, columns=(Col.CLASSIFIER_SCORE,), links=("parent_objects",)),)
-
-
-class Relabeler:
-    """Makes new objects from nothing it declares: they don't keep any history."""
-
-    requires = (Need(Objects),)
-    produces = (Need(Objects, columns=(Col.CLASSIFIER_CLASS,)),)
+    requires = (Need(Objects, columns=(Col.CROP_ID,)), Need(Crops))
+    produces = (Need(Objects, columns=(Col.CLASSIFIER_SCORE,)),)
 
 
 FULL_PIPELINE = [GridTilerizer(), Detector(), Aggregator(), CropTilerizer(), Classifier()]
@@ -97,10 +62,10 @@ def test_a_full_pipeline():
     simulated = simulate([_sources()], FULL_PIPELINE)
     assert [s.component for s in simulated] == FULL_PIPELINE
     objects = simulated[-1].after[Objects]
-    # The classified objects keep every score of their history, and reach their crops through it.
+    # The classified objects have the score of every step, and are still on their tiles.
     assert {Col.DETECTOR_SCORE, Col.AGGREGATOR_SCORE, Col.CLASSIFIER_SCORE} <= objects.columns
-    assert objects.links == {"parent_imagery", "parent_objects"}
-    assert objects.on is Crops
+    assert Col.CROP_ID in objects.columns
+    assert objects.on is Tiles
 
 
 def test_what_each_step_finds_before_it():
@@ -111,21 +76,20 @@ def test_what_each_step_finds_before_it():
     # The aggregator reads the detector's objects, and replaces them as the newest.
     assert aggregation.before[Objects].has_crs is False
     assert aggregation.after[Objects].has_crs is True
-    assert Col.DETECTOR_SCORE in aggregation.after[Objects].columns  # kept from its history
+    assert Col.DETECTOR_SCORE in aggregation.after[Objects].columns  # kept from the detections
 
 
-def test_objects_found_in_their_own_imagery():
-    # The crop tilerizer's objects are linked to both their crops and the aggregated objects: they
-    # are found in their crops, not in the tiles of their history.
+def test_cropped_objects_stay_on_their_tiles():
+    # The crop tilerizer gives each object its crop, and leaves it on its tile.
     simulated = simulate([_sources()], FULL_PIPELINE[:4])
-    assert simulated[-1].after[Objects].on is Crops
-
-
-def test_objects_without_history():
-    simulated = simulate([_sources()], [GridTilerizer(), Detector(), Relabeler()])
     objects = simulated[-1].after[Objects]
-    assert objects.columns == {Col.CLASSIFIER_CLASS}
-    assert objects.links == set() and objects.on is None
+    assert objects.on is Tiles and Col.CROP_ID in objects.columns
+
+
+def test_objects_made_from_images_keep_nothing_of_the_objects_before():
+    # A second detector reads the tiles only: its objects aren't made from the aggregated ones.
+    simulated = simulate([_sources()], [*FULL_PIPELINE[:3], Detector()])
+    assert simulated[-1].after[Objects].columns == {Col.DETECTOR_SCORE}
 
 
 def test_starting_from_other_tables():
@@ -171,7 +135,9 @@ def test_a_classifier_right_after_a_detector():
     with pytest.raises(ValueError) as error:
         simulate([_sources()], components)
     assert str(error.value) == (
-        "Step 3, Classifier, can't run:\n  - Objects must be found in Crops, not in Tiles"
+        "Step 3, Classifier, can't run:\n"
+        "  - Objects must have the column crop_id\n"
+        "  - There are no Crops before this step"
     )
 
 

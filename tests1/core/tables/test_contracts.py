@@ -19,8 +19,8 @@ RASTER = make_georef(
 
 def _pipeline_tables():
     """Return (sources, tiles, boxes, masks, crops, classified): boxes found on tiles of a source,
-    masks made from the boxes, crops cut around the masks, and the masks carried onto their crops
-    by a classifier."""
+    masks made from the boxes, crops cut around the masks, and the masks classified, each with its
+    crop."""
     sources = Sources.build(georef=[RASTER], path="ortho.tif")
     tile = window_georef(RASTER, col_off=0, row_off=0, width=1024, height=1024)
     tiles = Tiles.build(georef=[tile], source_path="ortho.tif")
@@ -41,13 +41,11 @@ def _pipeline_tables():
     )
     crop = window_georef(tile, col_off=0, row_off=0, width=64, height=64)
     crops = Crops.build(georef=[crop, crop], source_path="ortho.tif")
-    classified = Objects.build(
-        geometry=[box(1, 1, 9, 9), box(21, 21, 29, 29)],
-        geom_kind=GeomKind.MASK,
-        crs="EPSG:32618",
-        parent_image_id=[0, 1],
-        parent_imagery=crops,
+    classified = masks.select(
+        [0, 1],
         columns={Col.CLASSIFIER_SCORE: [0.5, 0.4]},
+        crop_id=[0, 1],
+        crops=crops,
     )
     return sources, tiles, boxes, masks, crops, classified
 
@@ -58,31 +56,10 @@ def _pipeline_tables():
 
 
 def test_a_schema_that_meets_the_need():
-    need = Need(
-        Objects,
-        columns=(Col.DETECTOR_SCORE,),
-        links=("parent_imagery",),
-        has_crs=False,
-        on=Tiles,
-    )
-    schema = Schema(
-        columns={Col.DETECTOR_SCORE, Col.GEOMETRY},
-        links={"parent_imagery"},
-        has_crs=False,
-        on=Tiles,
-    )
+    need = Need(Objects, columns=(Col.DETECTOR_SCORE,), has_crs=False, on=Tiles)
+    schema = Schema(columns={Col.DETECTOR_SCORE, Col.GEOMETRY}, has_crs=False, on=Tiles)
     assert need.check(schema) == []
     assert Need(Objects).check(Schema()) == []  # a bare type needs nothing more
-
-
-def test_a_missing_link():
-    need = Need(Objects, links=("parent_imagery", "parent_objects"))
-    assert need.check(Schema(links={"parent_imagery"})) == [
-        "Objects must be linked to their parent_objects"
-    ]
-    assert need.check(Schema()) == [
-        "Objects must be linked to their parent_imagery and parent_objects"
-    ]
 
 
 def test_missing_columns():
@@ -120,32 +97,26 @@ def test_the_imagery_objects_were_found_in():
     ]
 
 
+def test_objects_without_images_are_found_in_none():
+    without_images = Schema()
+    assert Need(Objects, on=Imagery).check(without_images) == [
+        "Objects must be found in Imagery, but they have no images"
+    ]
+    assert Need(Objects).check(without_images) == []
+
+
 def test_every_problem_is_listed():
-    need = Need(
-        Objects,
-        columns=(Col.DETECTOR_SCORE,),
-        links=("parent_imagery",),
-        has_crs=True,
-        on=Crops,
-    )
+    need = Need(Objects, columns=(Col.DETECTOR_SCORE,), has_crs=True, on=Crops)
     assert need.check(Schema(has_crs=False, on=Tiles)) == [
-        "Objects must be linked to their parent_imagery",
         "Objects must have the column detector_score",
         "Objects must have their geometry in a CRS",
         "Objects must be found in Crops, not in Tiles",
     ]
 
 
-UNKNOWN_FIELDS = [
-    Need(Objects, has_crs=True),
-    Need(Objects, has_crs=False),
-    Need(Objects, on=Crops),
-]
-
-
-@pytest.mark.parametrize("need", UNKNOWN_FIELDS)
-def test_unknown_fields_are_not_checked(need):
-    assert need.check(Schema()) == []
+@pytest.mark.parametrize("has_crs", [True, False])
+def test_an_unknown_crs_is_not_checked(has_crs):
+    assert Need(Objects, has_crs=has_crs).check(Schema()) == []
 
 
 # =============================================================================
@@ -154,10 +125,7 @@ def test_unknown_fields_are_not_checked(need):
 
 
 def test_the_schema_of_images():
-    sources, tiles, _, _, crops, _ = _pipeline_tables()
-    assert sources.schema().links == set()
-    assert tiles.schema().links == set()
-    assert crops.schema().links == set()
+    _, tiles, _, _, _, _ = _pipeline_tables()
     assert tiles.schema().has_crs is True
     assert tiles.schema().on is None
     assert {Col.IMAGE_ID, Col.GEOREF, Col.GEOMETRY} <= tiles.schema().columns
@@ -174,7 +142,6 @@ def test_columns_without_values_are_not_offered():
 def test_the_schema_of_objects_found_on_tiles():
     _, _, boxes, _, _, _ = _pipeline_tables()
     schema = boxes.schema()
-    assert schema.links == {"parent_imagery"}
     assert schema.on is Tiles
     assert schema.has_crs is False
     assert Col.DETECTOR_SCORE in schema.columns
@@ -184,18 +151,19 @@ def test_objects_made_from_others_offer_their_columns_and_imagery():
     _, _, _, masks, _, classified = _pipeline_tables()
     # The masks were made from the boxes: they have the boxes' score and tiles.
     schema = masks.schema()
-    assert schema.links == {"parent_imagery"}
     assert schema.on is Tiles
     assert {Col.SEGMENTER_SCORE, Col.DETECTOR_SCORE} <= schema.columns
-    # Objects on crops.
+    # One step later, still on their tiles, each with its crop.
     schema = classified.schema()
-    assert schema.on is Crops and schema.has_crs is True
+    assert schema.on is Tiles
+    assert {Col.CLASSIFIER_SCORE, Col.SEGMENTER_SCORE, Col.DETECTOR_SCORE} <= schema.columns
+    assert Col.CROP_ID in schema.columns
 
 
 def test_objects_without_imagery():
     lone = Objects.build(geometry=[box(0, 0, 1, 1)], geom_kind=GeomKind.BOX)
     schema = lone.schema()
-    assert schema.links == set() and schema.on is None
+    assert schema.on is None
 
 
 def test_the_empty_tables_of_a_step_that_found_nothing():
@@ -207,14 +175,12 @@ def test_the_empty_tables_of_a_step_that_found_nothing():
         parent_imagery=tiles,
         columns={Col.DETECTOR_SCORE: []},
     )
-    need = Need(Objects, columns=(Col.DETECTOR_SCORE,), links=("parent_imagery",), on=Tiles)
+    need = Need(Objects, columns=(Col.DETECTOR_SCORE,), on=Tiles)
     assert need.check(empty.schema()) == []
 
 
 def test_a_classifier_s_need_on_real_tables():
     _, _, boxes, _, _, classified = _pipeline_tables()
-    classifier_needs = Need(Objects, links=("parent_imagery",), on=Crops)
+    classifier_needs = Need(Objects, columns=(Col.CROP_ID,))
     assert classifier_needs.check(classified.schema()) == []
-    assert classifier_needs.check(boxes.schema()) == [
-        "Objects must be found in Crops, not in Tiles"
-    ]
+    assert classifier_needs.check(boxes.schema()) == ["Objects must have the column crop_id"]
