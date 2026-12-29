@@ -2,11 +2,13 @@
 vector files."""
 
 import warnings
+from itertools import combinations
 
 import geopandas as gpd
 import shapely
 from shapely.geometry import MultiPolygon, Polygon
 
+from canopyrs1.core.constants import Col
 from canopyrs1.core.geometry.shapes import repair_polygon
 from canopyrs1.core.naming import NameConvention
 from canopyrs1.core.types import CRSLike, PathLike
@@ -23,14 +25,13 @@ def _load_aoi(
     gdf = source if isinstance(source, gpd.GeoDataFrame) else gpd.read_file(source)
     if len(gdf) == 0:
         raise ValueError(f"The AOI {name!r} has no polygon")
-    others = {
-        "None" if g is None else g.geom_type
-        for g in gdf.geometry
-        if not isinstance(g, (Polygon, MultiPolygon))
-    }
-    if others:
+    other_types = set()
+    for shape in gdf.geometry:
+        if not isinstance(shape, (Polygon, MultiPolygon)):
+            other_types.add("None" if shape is None else shape.geom_type)
+    if other_types:
         raise ValueError(
-            f"The AOI {name!r} should only hold polygons, not {', '.join(sorted(others))}"
+            f"The AOI {name!r} should only hold polygons, not {', '.join(sorted(other_types))}"
         )
 
     # move the AOI into the CRS
@@ -40,8 +41,9 @@ def _load_aoi(
     if crs is not None:
         gdf = gdf.to_crs(crs)
 
-    # one area
-    return repair_polygon(shapely.union_all([repair_polygon(g) for g in gdf.geometry]))
+    # merge its polygons into one area
+    polygons = [repair_polygon(polygon) for polygon in gdf.geometry]
+    return repair_polygon(shapely.union_all(polygons))
 
 
 def load_aois(
@@ -60,11 +62,11 @@ def load_aois(
     # load each AOI
     names = [NameConvention.check_aoi(name) for name in aois]
     areas = [_load_aoi(name, source, crs) for name, source in aois.items()]
-    loaded = gpd.GeoDataFrame({"aoi": names}, geometry=areas, crs=crs)
+    loaded = gpd.GeoDataFrame({Col.AOI: names}, geometry=areas, crs=crs)
 
-    # warn about overlaps, beyond floating-point rounding along shared edges
-    for i, j in zip(*loaded.sindex.query(loaded.geometry, predicate="intersects")):
-        shared = areas[i].intersection(areas[j]).area if i < j else 0
+    # warn about each pair that overlaps, past rounding errors along shared edges
+    for i, j in combinations(range(len(areas)), 2):
+        shared = areas[i].intersection(areas[j]).area
         smaller = min(areas[i].area, areas[j].area)
         if shared > 1e-6 * smaller:
             warnings.warn(

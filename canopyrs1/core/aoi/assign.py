@@ -2,6 +2,7 @@
 
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 from shapely.geometry.base import BaseGeometry
 
 from canopyrs1.core.constants import Col
@@ -21,22 +22,30 @@ def assign_to_aois(tiles: Imagery, aois: gpd.GeoDataFrame) -> Imagery:
     if aois.crs != tiles.df.crs:
         raise ValueError(f"The AOIs are in {aois.crs}, the tiles in {tiles.df.crs}")
 
-    # the tiles each AOI overlaps, in the AOIs' order, then the tiles'
-    aoi_ids, rows = get_overlaps(aois.geometry, tiles.df.geometry)
+    # find the tiles each AOI overlaps, in the AOIs' order, then the tiles'
+    aoi_rows, tile_rows = get_overlaps(aois.geometry, tiles.df.geometry)
+    overlapped_tiles = tiles.df.iloc[tile_rows].reset_index(drop=True)
+    overlapping_aois = aois.iloc[aoi_rows].reset_index(drop=True)
 
-    # the part of each of these tiles inside its AOI
-    parts = tiles.df.geometry.iloc[rows].intersection(aois.geometry.iloc[aoi_ids], align=False)
-    parts = parts.map(keep_polygon_parts).to_numpy()  # without lines where their edges meet
+    # cut each tile to its AOI, without the lines left where their edges meet
+    parts = overlapped_tiles.geometry.intersection(overlapping_aois.geometry, align=False)
+    parts = parts.map(keep_polygon_parts)
 
-    # a new id for each tile's copy in each AOI, numbered in the copies' order
-    old_ids = tiles.df[tiles.id_column].to_numpy()[rows]
-    numbers = {}
-    new_ids = [numbers.setdefault(copy, len(numbers)) for copy in zip(aoi_ids, old_ids)]
+    # give a new id to each tile in each AOI: its rows on several sources share it
+    copies = pd.DataFrame(
+        {
+            Col.AOI: overlapping_aois[Col.AOI],
+            tiles.id_column: overlapped_tiles[tiles.id_column],
+        }
+    )
+    new_ids = copies.groupby([Col.AOI, tiles.id_column], sort=False).ngroup()
 
-    # a copy of each tile per AOI, cut to the AOI
-    names = aois["aoi"].to_numpy()[aoi_ids]
-    columns = {Col.AOI: names, Col.GEOMETRY: parts, tiles.id_column: new_ids}
-    return tiles.select(rows, columns=columns)
+    columns = {
+        Col.AOI: copies[Col.AOI].to_numpy(),
+        Col.GEOMETRY: parts.to_numpy(),
+        tiles.id_column: new_ids.to_numpy(),
+    }
+    return tiles.select(tile_rows, columns=columns)
 
 
 def get_usable_mask(geometry: BaseGeometry, crs: CRSLike | None, georef: Georef) -> np.ndarray:

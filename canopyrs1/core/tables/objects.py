@@ -120,14 +120,15 @@ class Objects(Table):
             gdf = path_or_gdf.copy()
         else:
             gdf = gpd.read_file(path_or_gdf)
-        gdf = gdf.rename_geometry(Col.GEOMETRY) if gdf.geometry.name != Col.GEOMETRY else gdf
+        if gdf.geometry.name != Col.GEOMETRY:
+            gdf = gdf.rename_geometry(Col.GEOMETRY)
 
         # find the objects' kind, if the file doesn't say
         if Col.GEOM_KIND not in gdf.columns:
             image_crs = tiles.df.crs if tiles is not None else None
             gdf[Col.GEOM_KIND] = infer_geom_kind(gdf.geometry, crs=gdf.crs, image_crs=image_crs)
 
-        # the tile each object is on
+        # put every object on the only tile, if the file doesn't say which one it is on
         if Col.TILE_ID not in gdf.columns:
             tile_ids = [] if tiles is None else tiles.df[Col.TILE_ID].unique()
             if len(tile_ids) > 1:
@@ -135,7 +136,6 @@ class Objects(Table):
                     f"The objects need a {Col.TILE_ID} column to say which of the "
                     f"{len(tile_ids)} tiles each one is on"
                 )
-            # every object is on the only tile
             gdf[Col.TILE_ID] = tile_ids[0] if len(tile_ids) else None
         objects = cls(gdf)
         if tiles is not None:
@@ -191,9 +191,9 @@ class Objects(Table):
                     # without the rounding errors of the CRS: 1024, not 1023.99999998
                     part = crs_to_pixel(part, georef)
                     part = shapely.transform(part, lambda xy: xy.round(6) + 0.0)  # no -0.0
-                geometry[rows] = part
-            else:
-                geometry[rows] = part if pixels else pixel_to_crs(part, georef)
+            elif not pixels:
+                part = pixel_to_crs(part, georef)
+            geometry[rows] = part
         return gpd.GeoSeries(geometry, index=self.df.index)
 
     def _by_tile(self, tiles: Tiles, one_pixel_grid: bool) -> Iterator[tuple[Georef, np.ndarray]]:
@@ -204,7 +204,9 @@ class Objects(Table):
         tile_rows = tiles.df.groupby(Col.TILE_ID).indices
         for tile_id, rows in self.df.groupby(Col.TILE_ID).indices.items():
             georefs = tiles.df[Col.GEOREF].iloc[tile_rows[tile_id]].to_list()
-            pixel_grids = {(*g["transform"], g["width"], g["height"]) for g in georefs}
+            pixel_grids = set()
+            for georef in georefs:
+                pixel_grids.add((*georef["transform"], georef["width"], georef["height"]))
             if one_pixel_grid and len(pixel_grids) > 1:
                 raise ValueError(
                     f"The rows of tile {tile_id} have different pixel grids, so its pixels could "

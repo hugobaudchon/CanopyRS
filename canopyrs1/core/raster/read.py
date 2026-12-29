@@ -51,6 +51,38 @@ def _lies_on_file_pixels(window: Window, georef: Georef) -> bool:
     )
 
 
+def _read_resampled(
+    src: DatasetReader,
+    window: Window,
+    georef: Georef,
+    bands: list[int],
+    fill: float,
+) -> np.ndarray:
+    """Return the pixels of ``window`` (in ``src``'s own pixels), resampled to ``georef``'s width
+    and height with bilinear interpolation. Pixels outside the raster are ``fill``."""
+    width, height = georef["width"], georef["height"]
+    pixels = src.read(
+        bands,
+        window=window,
+        boundless=True,
+        fill_value=fill,
+        out_shape=(len(bands), height, width),
+        resampling=Resampling.bilinear,
+    )
+
+    # find the centre of each column and row of pixels, in the file's columns and rows
+    file_cols = window.col_off + (np.arange(width) + 0.5) * window.width / width
+    file_rows = window.row_off + (np.arange(height) + 0.5) * window.height / height
+
+    # Resampling can spread the raster's edge one pixel outward: empty the pixels whose centre is
+    # outside the raster.
+    is_col_outside = (file_cols < 0) | (file_cols > src.width)
+    is_row_outside = (file_rows < 0) | (file_rows > src.height)
+    pixels[:, :, is_col_outside] = fill
+    pixels[:, is_row_outside, :] = fill
+    return pixels
+
+
 def read_window(
     src: DatasetReader,
     georef: Georef,
@@ -104,22 +136,7 @@ def read_window(
         )
 
     # otherwise resample (same CRS, another resolution)
-    pixels = src.read(
-        bands,
-        window=window,
-        boundless=True,
-        fill_value=fill,
-        out_shape=(len(bands), georef["height"], georef["width"]),
-        resampling=Resampling.bilinear,
-    )
-
-    # resampling can spread the raster's edge one pixel outward, so empty the pixels whose centre
-    # (in the file's columns and rows) is outside the raster
-    cols = window.col_off + (np.arange(georef["width"]) + 0.5) * window.width / georef["width"]
-    rows = window.row_off + (np.arange(georef["height"]) + 0.5) * window.height / georef["height"]
-    pixels[:, :, (cols < 0) | (cols > src.width)] = fill
-    pixels[:, (rows < 0) | (rows > src.height), :] = fill
-    return pixels
+    return _read_resampled(src, window, georef, bands, fill)
 
 
 def get_alpha_band(src: DatasetReader) -> int | None:

@@ -24,13 +24,17 @@ def to_uint8(pixels: np.ndarray, nodata: float | None = None) -> np.ndarray:
     if dtype == np.int16:
         return (np.clip(pixels, 0, None) >> 7).astype(np.uint8)
     if dtype in (np.int32, np.int64, np.uint32):
-        scaled = (np.clip(pixels, 0, 65535).astype(np.float64) / 65535 * 255).astype(np.uint8)
+        clipped = np.clip(pixels, 0, 65535).astype(np.float64)
+        scaled = (clipped / 65535 * 255).astype(np.uint8)
         if nodata is not None:
             scaled[pixels == nodata] = 0
         return scaled
     if np.issubdtype(dtype, np.floating):
         known = pixels[~np.isnan(pixels)]
-        if known.size and known.max() > 1:
-            return np.clip(np.nan_to_num(pixels, nan=255.0), 0, 255).astype(np.uint8)
-        return np.rint(np.clip(np.nan_to_num(pixels, nan=1.0), 0, 1) * 255).astype(np.uint8)
+        is_0_to_255 = known.size > 0 and known.max() > 1
+        if is_0_to_255:
+            filled = np.nan_to_num(pixels, nan=255.0)
+            return np.clip(filled, 0, 255).astype(np.uint8)
+        filled = np.nan_to_num(pixels, nan=1.0)
+        return np.rint(np.clip(filled, 0, 1) * 255).astype(np.uint8)
     raise ValueError(f"Can't convert {dtype} pixels to uint8")

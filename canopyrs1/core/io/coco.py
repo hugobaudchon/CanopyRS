@@ -43,7 +43,7 @@ def encode_annotation(
         empty = "an empty " if polygon.is_empty else "a "
         raise ValueError(f"A COCO annotation needs a polygon, not {empty}{polygon.geom_type}")
 
-    # the fields of every annotation
+    # fill the fields every annotation has
     minx, miny, maxx, maxy = polygon.bounds
     annotation = {
         "id": int(annotation_id),
@@ -55,12 +55,44 @@ def encode_annotation(
         "iscrowd": 0,
     }
 
-    # the optional ones
+    # add the optional ones
     if score is not None:
         annotation["score"] = float(score)
     if other_attributes:
         annotation["other_attributes"] = other_attributes
     return annotation
+
+
+def _get_ids_of_names(categories: list[dict]) -> dict[str, int]:
+    """Return the id each category name stands for, from a COCO ``categories`` list: each
+    category's ``name`` and ``other_names`` give its ``id``. Raises a ValueError if the list isn't
+    valid (see ``write_coco``)."""
+    name_to_id = {}
+    for category in categories:
+        missing = {"id", "name", "supercategory"} - set(category)
+        if missing:
+            raise ValueError(f"The category {category} has no {', '.join(sorted(missing))}")
+
+        other_names = category.get("other_names") or []
+        for name in [category["name"], *other_names]:
+            if name in name_to_id:
+                raise ValueError(f"The category name {name!r} is given twice")
+            name_to_id[name] = category["id"]
+
+    ids = {category["id"] for category in categories}
+    if len(ids) < len(categories):
+        raise ValueError("Two categories have the same id")
+    return name_to_id
+
+
+def _make_categories(names: list) -> list[dict]:
+    """Return a COCO categories list with one category per different name in ``names``, numbered
+    from 1 in the order of the names. Missing names are ignored."""
+    different_names = {name for name in names if not pd.isna(name)}
+    categories = []
+    for number, name in enumerate(sorted(different_names, key=str), start=1):
+        categories.append({"id": number, "name": name, "supercategory": ""})
+    return categories
 
 
 def _coco_categories(
@@ -71,10 +103,10 @@ def _coco_categories(
     """Return the COCO categories, and each object's category id, from ``names`` (each object's
     category name, or None if the objects have none) and ``categories`` (a COCO categories list,
     or None). See ``write_coco`` for the rules."""
-    # without names: one category for every object
+    # without names, put every object in the only category
     if names is None:
         if categories is None:
-            return [{"id": 1, "name": "NoCategory", "supercategory": ""}], [1] * n_objects
+            categories = [{"id": 1, "name": "NoCategory", "supercategory": ""}]
         if len(categories) > 1:
             raise ValueError(
                 f"Give a category column, to say which of the {len(categories)} categories each "
@@ -82,45 +114,31 @@ def _coco_categories(
             )
         return categories, [categories[0]["id"]] * n_objects
 
-    # with a categories list: each name, and each other name, of a category gives its id
-    if categories is not None:
-        name_to_id = {}
-        for category in categories:
-            missing = {"id", "name", "supercategory"} - set(category)
-            if missing:
-                raise ValueError(f"The category {category} has no {', '.join(sorted(missing))}")
-            for name in [category["name"], *(category.get("other_names") or [])]:
-                if name in name_to_id:
-                    raise ValueError(f"The category name {name!r} is given twice")
-                name_to_id[name] = category["id"]
-        if len({category["id"] for category in categories}) < len(categories):
-            raise ValueError("Two categories have the same id")
-        coco_categories = categories
+    # find the id of each object's name
+    if categories is None:
+        categories = _make_categories(names)
+    name_to_id = _get_ids_of_names(categories)
+    category_ids = [name_to_id.get(name, -1) for name in names]
 
-    # without one: a category per name, numbered from 1 in the order of the names
-    else:
-        found = sorted({name for name in names if not pd.isna(name)}, key=str)
-        name_to_id = {name: i + 1 for i, name in enumerate(found)}
-        coco_categories = [
-            {"id": i, "name": name, "supercategory": ""} for name, i in name_to_id.items()
-        ]
-
-    # match each object's name
-    unknown = sorted(
-        {"(missing)" if pd.isna(name) else str(name) for name in names if name not in name_to_id}
-    )
+    # warn about the names without a category
+    unknown = set()
+    for name in names:
+        if name not in name_to_id:
+            unknown.add("(missing)" if pd.isna(name) else str(name))
     if unknown:
         warnings.warn(
-            f"The categories {unknown} aren't known: their objects get the category_id -1",
+            f"The categories {sorted(unknown)} aren't known: their objects get the category_id -1",
             UserWarning,
             stacklevel=3,
         )
-    return coco_categories, [name_to_id.get(name, -1) for name in names]
+    return categories, category_ids
 
 
 def _plain(value: object) -> object:
     """Return ``value``, with a missing value (NaN, None) as None, so it is written as null."""
-    return None if pd.api.types.is_scalar(value) and pd.isna(value) else value
+    if pd.api.types.is_scalar(value) and pd.isna(value):
+        return None
+    return value
 
 
 def write_coco(
@@ -166,42 +184,40 @@ def write_coco(
             "A COCO file has one image per tile: keep the tiles' rows on one source first"
         )
 
-    # put each object in its tile's pixels
-    geometry = objects.get_geometry_in_tile_coords(tiles, pixels=True).to_list()
+    # describe the images
+    image_of_tile = {}
+    for number, (_, tile) in enumerate(imagery.iterrows(), start=1):
+        image_of_tile[tile[Col.TILE_ID]] = {
+            "id": number,
+            "file_name": Path(tile[Col.PATH]).name,
+            "width": tile[Col.GEOREF]["width"],
+            "height": tile[Col.GEOREF]["height"],
+        }
 
-    # the images
-    georefs = imagery[Col.GEOREF].to_list()
-    images = [
-        {"id": i + 1, "file_name": Path(file).name, "width": g["width"], "height": g["height"]}
-        for i, (file, g) in enumerate(zip(imagery[Col.PATH], georefs))
-    ]
-
-    # the categories
+    # find each object's category
     names = objects.df[category_column].to_list() if category_column else None
     coco_categories, category_ids = _coco_categories(names, categories, len(objects))
 
-    # the annotations
-    position = {tile_id: i for i, tile_id in enumerate(imagery[Col.TILE_ID])}
-    image_ids = [position[tile_id] for tile_id in objects.df[Col.TILE_ID]]
+    # describe each object, in its tile's pixels
+    polygons = objects.get_geometry_in_tile_coords(tiles, pixels=True).to_list()
+    tile_ids = objects.df[Col.TILE_ID].to_list()
     scores = objects.df[score_column].to_list() if score_column else [None] * len(objects)
     attributes = {column: objects.df[column].to_list() for column in attribute_columns}
     annotations = []
-    for k, (polygon, image_id) in enumerate(zip(geometry, image_ids)):
-        annotations.append(
-            encode_annotation(
-                polygon,
-                annotation_id=k + 1,
-                image_id=image_id + 1,
-                category_id=category_ids[k],
-                height=georefs[image_id]["height"],
-                width=georefs[image_id]["width"],
-                rle=rle,
-                score=_plain(scores[k]),
-                other_attributes={
-                    column: _plain(values[k]) for column, values in attributes.items()
-                },
-            )
+    for i, polygon in enumerate(polygons):
+        image = image_of_tile[tile_ids[i]]
+        annotation = encode_annotation(
+            polygon,
+            annotation_id=i + 1,
+            image_id=image["id"],
+            category_id=category_ids[i],
+            height=image["height"],
+            width=image["width"],
+            rle=rle,
+            score=_plain(scores[i]),
+            other_attributes={column: _plain(values[i]) for column, values in attributes.items()},
         )
+        annotations.append(annotation)
 
     # write the file
     coco = {
@@ -212,7 +228,7 @@ def write_coco(
             "date_created": str(date.today()),
         },
         "licenses": [],
-        "images": images,
+        "images": list(image_of_tile.values()),
         "annotations": annotations,
         "categories": coco_categories,
     }
@@ -225,18 +241,18 @@ def write_coco(
 
 def _warn_about_boxes_and_areas(
     path: Path,
-    polygons: np.ndarray,
+    polygons: list[BaseGeometry],
     annotations: list[dict],
 ) -> None:
     """Warn if the ``bbox`` and ``area`` the COCO file at ``path`` gives its ``annotations``
     aren't those of their ``polygons``, saying by how much."""
-    # the file's values, and those of the polygons
+    # get the file's values, and those of the polygons
     file_areas = np.array([a.get("area", np.nan) for a in annotations], dtype=float)
     file_boxes = np.array([a.get("bbox", [np.nan] * 4) for a in annotations], dtype=float)
     minx, miny, maxx, maxy = shapely.bounds(polygons).T
     boxes = np.column_stack([minx, miny, maxx - minx, maxy - miny])
 
-    # how far apart they are
+    # measure how far apart they are
     area_gaps = np.abs(shapely.area(polygons) - file_areas) / np.maximum(file_areas, 1e-9)
     box_gaps = np.abs(boxes - file_boxes).max(axis=1)
     different = (area_gaps > 1e-6) | (box_gaps > 1e-6)
@@ -252,10 +268,34 @@ def _warn_about_boxes_and_areas(
         )
 
 
-def _corners(bbox: list[float]) -> tuple[float, float, float, float]:
-    """Return a COCO ``bbox`` ([x, y, width, height]) as (minx, miny, maxx, maxy)."""
-    x, y, width, height = bbox
-    return x, y, x + width, y + height
+def _get_polygon(annotation: dict) -> BaseGeometry:
+    """Return the polygon of a COCO ``annotation``: its segmentation, or its ``bbox`` ([x, y,
+    width, height]) if it has none."""
+    if annotation.get("segmentation"):
+        return decode_segmentation(annotation["segmentation"])
+    x, y, width, height = annotation["bbox"]
+    return box(x, y, x + width, y + height)
+
+
+def _get_columns(annotations: list[dict], categories: list[dict]) -> dict[str, list]:
+    """Return the columns ``annotations`` give to their objects, as {name: one value per
+    annotation}: their category's id and name, their score if any has one, and each of their
+    ``other_attributes``. A value an annotation doesn't have is None."""
+    category_names = {category["id"]: category["name"] for category in categories}
+    category_ids = [annotation.get("category_id") for annotation in annotations]
+    columns = {
+        Col.CATEGORY_ID: category_ids,
+        Col.CATEGORY_NAME: [category_names.get(category_id) for category_id in category_ids],
+    }
+    if any("score" in annotation for annotation in annotations):
+        columns[Col.SCORE] = [annotation.get("score") for annotation in annotations]
+
+    # add a column per attribute, in the order of their names
+    attributes = [annotation.get("other_attributes") or {} for annotation in annotations]
+    attribute_names = set().union(*attributes)
+    for name in sorted(attribute_names):
+        columns[name] = [values.get(name) for values in attributes]
+    return columns
 
 
 def read_coco(path: PathLike, images_dir: PathLike | None = None) -> tuple[Tiles, Objects]:
@@ -277,41 +317,31 @@ def read_coco(path: PathLike, images_dir: PathLike | None = None) -> tuple[Tiles
     path = Path(path)
     coco = json.loads(path.read_text(encoding="utf-8"))
     images_dir = Path(images_dir) if images_dir is not None else path.parent
-
-    # the images
-    tiles = Tiles.from_paths([images_dir / image["file_name"] for image in coco["images"]])
-    position = {image["id"]: i for i, image in enumerate(coco["images"])}
-
-    # the geometry of each annotation: its segmentation, or its box
     annotations = coco["annotations"]
-    geometry = [
-        decode_segmentation(a["segmentation"])
-        if a.get("segmentation")
-        else box(*_corners(a["bbox"]))
-        for a in annotations
-    ]
-    segmented = [i for i, a in enumerate(annotations) if a.get("segmentation")]
-    if segmented:
-        polygons = np.array(geometry, dtype=object)[segmented]
-        _warn_about_boxes_and_areas(path, polygons, [annotations[i] for i in segmented])
 
-    # the objects' columns
-    names = {category["id"]: category["name"] for category in coco.get("categories", [])}
-    columns = {
-        Col.CATEGORY_ID: [a.get("category_id") for a in annotations],
-        Col.CATEGORY_NAME: [names.get(a.get("category_id")) for a in annotations],
-    }
-    if any("score" in a for a in annotations):
-        columns[Col.SCORE] = [a.get("score") for a in annotations]
-    attributes = {key for a in annotations for key in (a.get("other_attributes") or {})}
-    for key in sorted(attributes):
-        columns[key] = [(a.get("other_attributes") or {}).get(key) for a in annotations]
+    # make the tiles, numbered in the order of the images
+    tiles = Tiles.from_paths([images_dir / image["file_name"] for image in coco["images"]])
+    tile_of_image = {}
+    for tile_id, image in zip(tiles.df[Col.TILE_ID], coco["images"]):
+        tile_of_image[image["id"]] = tile_id
 
+    # read the polygons, and compare them with the boxes and areas the file gives
+    polygons = [_get_polygon(annotation) for annotation in annotations]
+    segmented_polygons = []
+    segmented_annotations = []
+    for polygon, annotation in zip(polygons, annotations):
+        if annotation.get("segmentation"):
+            segmented_polygons.append(polygon)
+            segmented_annotations.append(annotation)
+    if segmented_annotations:
+        _warn_about_boxes_and_areas(path, segmented_polygons, segmented_annotations)
+
+    # make the objects
     objects = Objects.build_from_pixels(
         tiles,
-        geometry=geometry,
-        geom_kind=infer_geom_kind(geometry),
-        tile_id=[position[a["image_id"]] for a in annotations],
-        columns=columns,
+        geometry=polygons,
+        geom_kind=infer_geom_kind(polygons),
+        tile_id=[tile_of_image[annotation["image_id"]] for annotation in annotations],
+        columns=_get_columns(annotations, coco.get("categories", [])),
     )
     return tiles, objects

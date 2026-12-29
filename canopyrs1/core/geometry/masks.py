@@ -28,18 +28,23 @@ def rasterize_in_bounds(
     small polygon in a large mask. ``pixels`` is empty if the polygon is empty or outside."""
     if polygon.is_empty:
         return np.zeros((0, 0), dtype=np.uint8), 0, 0
+
+    # find the pixels under the polygon's bounds, and inside the mask
     minx, miny, maxx, maxy = polygon.bounds
-    col0, row0 = max(math.floor(minx), 0), max(math.floor(miny), 0)
-    col1, row1 = min(math.ceil(maxx), width), min(math.ceil(maxy), height)
-    if col1 <= col0 or row1 <= row0:
+    first_col = max(math.floor(minx), 0)
+    first_row = max(math.floor(miny), 0)
+    end_col = min(math.ceil(maxx), width)
+    end_row = min(math.ceil(maxy), height)
+    if end_col <= first_col or end_row <= first_row:
         return np.zeros((0, 0), dtype=np.uint8), 0, 0
+
     pixels = features.rasterize(
         [polygon],
-        out_shape=(row1 - row0, col1 - col0),
-        transform=Affine.translation(col0, row0),
+        out_shape=(end_row - first_row, end_col - first_col),
+        transform=Affine.translation(first_col, first_row),
         dtype="uint8",
     )
-    return pixels, row0, col0
+    return pixels, first_row, first_col
 
 
 def polygon_to_mask(polygon: BaseGeometry, height: int, width: int) -> np.ndarray:
@@ -91,13 +96,16 @@ def mask_to_polygon(
     elif mask.dtype != np.uint8:
         mask = (mask != 0).view(np.uint8)
 
-    # crop to the pixels' bounding box
-    x, y, w, h = cv2.boundingRect(np.ascontiguousarray(mask))
-    if w == 0:
+    # crop to the nonzero pixels, as tracing a small mask is faster
+    col, row, width, height = cv2.boundingRect(np.ascontiguousarray(mask))
+    if width == 0:
         return Polygon()
-    # Only the bounding box of the pixels is traced, padded with one empty pixel on each side.
+    crop = mask[row : row + height, col : col + width]
+    crop = (crop != 0).astype(np.uint8)
+
+    # add one empty pixel on each side, which filling the holes needs
     crop = cv2.copyMakeBorder(
-        (mask[y : y + h, x : x + w] != 0).astype(np.uint8),
+        crop,
         top=1,
         bottom=1,
         left=1,
@@ -112,7 +120,7 @@ def mask_to_polygon(
     outlines = features.shapes(
         crop,
         mask=crop.astype(bool),
-        transform=Affine.translation(x - 1, y - 1),
+        transform=Affine.translation(col - 1, row - 1),
     )
     parts = [shape(outline) for outline, _ in outlines]
     polygon = parts[0] if len(parts) == 1 else MultiPolygon(parts)
