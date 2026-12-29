@@ -126,11 +126,11 @@ def object_crops(
         )
 
     # each object's geometry in its image's CRS, and the image it is on
-    geometry = objects.get_geometry_in_image_coords().to_numpy()
+    geometry = objects.get_geometry_in_tile_coords().to_numpy()
     if shapely.is_empty(geometry).any():
         raise ValueError("Some objects have an empty geometry: no crop can be centred on them")
-    imagery = objects.parent_imagery
-    image_ids = objects.df[Col.PARENT_IMAGE_ID].to_numpy().astype(int)
+    imagery = objects.tiles
+    image_ids = objects.df[Col.TILE_ID].to_numpy().astype(int)
     images = imagery.df.iloc[image_ids]
 
     # the file each object's crop is cut from: the raster its image was cut from, or else the

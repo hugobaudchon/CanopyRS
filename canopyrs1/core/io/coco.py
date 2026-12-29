@@ -137,7 +137,7 @@ def write_coco(
     """Write ``objects`` (boxes and masks) to a COCO file at ``path``, creating its folder if
     needed, and return ``path``.
 
-    - Images: every image of the objects' ``parent_imagery``, in its order, with ids from 1. Each
+    - Images: every image of the objects' ``tiles``, in its order, with ids from 1. Each
       must have its own file, whose name the COCO file holds: write the tiles to disk first.
     - Annotations: one per object, in its order, with ids from 1 (see ``encode_annotation``; RLE
       segmentations if ``rle``). ``score_column`` gives each one's score, and
@@ -154,8 +154,8 @@ def write_coco(
     given twice, or several categories without a column).
     """
     # put each object in its image's pixels
-    geometry = objects.get_geometry_in_image_coords(pixels=True).to_list()
-    imagery = objects.parent_imagery.df
+    geometry = objects.get_geometry_in_tile_coords(pixels=True).to_list()
+    imagery = objects.tiles.df
     if imagery[Col.PATH].isna().any():
         raise ValueError(
             "Every image of a COCO file needs a file of its own: write the tiles to disk first"
@@ -173,7 +173,7 @@ def write_coco(
     coco_categories, category_ids = _coco_categories(names, categories, len(objects))
 
     # the annotations
-    image_ids = objects.df[Col.PARENT_IMAGE_ID].astype(int).to_list()
+    image_ids = objects.df[Col.TILE_ID].astype(int).to_list()
     scores = objects.df[score_column].to_list() if score_column else [None] * len(objects)
     attributes = {column: objects.df[column].to_list() for column in attribute_columns}
     annotations = []
@@ -301,8 +301,8 @@ def read_coco(path: PathLike, images_dir: PathLike | None = None) -> tuple[Tiles
     objects = Objects.build(
         geometry=geometry,
         geom_kind=infer_geom_kind(geometry),
-        parent_image_id=[position[a["image_id"]] for a in annotations],
-        parent_imagery=tiles,
+        tile_id=[position[a["image_id"]] for a in annotations],
+        tiles=tiles,
         columns=columns,
     )
     return tiles, objects

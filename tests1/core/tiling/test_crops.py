@@ -26,8 +26,8 @@ def _on_source(raster, geometries, kind=GeomKind.BOX, **columns):
         geometry=geometries,
         geom_kind=kind,
         crs="EPSG:32618",
-        parent_image_id=0,
-        parent_imagery=Sources.from_paths(raster),
+        tile_id=0,
+        tiles=Sources.from_paths(raster),
         columns=columns,
     )
 
@@ -121,8 +121,8 @@ def test_objects_in_lat_lon_on_a_source_in_lat_lon(unprojected_raster):
         geometry=[box(lon - 1e-4, lat - 1e-4, lon + 1e-4, lat + 1e-4)],
         geom_kind=GeomKind.BOX,
         crs="EPSG:4326",
-        parent_image_id=0,
-        parent_imagery=sources,
+        tile_id=0,
+        tiles=sources,
     )
     crops, _ = object_crops(objects, tile_size=64)
     georef = crops.df[Col.GEOREF][0]
@@ -151,8 +151,8 @@ def test_crops_of_objects_on_a_source(rgb_raster):
     assert list(crops.df[Col.MODALITY]) == [Modality.RGB] * 2
     assert list(crops.df[Col.BANDS]) == [[1, 2, 3]] * 2
     # The objects are still on their source, each with its crop.
-    assert cropped_objects.parent_imagery is objects.parent_imagery
-    assert list(cropped_objects.df[Col.PARENT_IMAGE_ID]) == [0, 0]
+    assert cropped_objects.tiles is objects.tiles
+    assert list(cropped_objects.df[Col.TILE_ID]) == [0, 0]
     assert cropped_objects.crops is crops and list(cropped_objects.df[Col.CROP_ID]) == [0, 1]
     # They keep their geometry.
     assert cropped_objects.has_crs
@@ -165,8 +165,8 @@ def test_crops_of_objects_on_lazy_tiles(rgb_raster):
     detections = Objects.build(
         geometry=[box(10, 10, 31, 31)],  # in tile 3's pixels: columns and rows 138 to 159
         geom_kind=GeomKind.BOX,
-        parent_image_id=3,
-        parent_imagery=tiles,
+        tile_id=3,
+        tiles=tiles,
         columns={Col.DETECTOR_SCORE: [0.9]},
     )
     crops, cropped_objects = object_crops(detections, tile_size=32)
@@ -177,8 +177,8 @@ def test_crops_of_objects_on_lazy_tiles(rgb_raster):
     assert list(crops.df[Col.SOURCE_ID]) == [0]
     assert list(crops.get_disk_paths()) == [str(rgb_raster)]
     # The object stays on its tile, in the tile's pixels, with its score and its crop.
-    assert cropped_objects.parent_imagery is tiles
-    assert list(cropped_objects.df[Col.PARENT_IMAGE_ID]) == [3]
+    assert cropped_objects.tiles is tiles
+    assert list(cropped_objects.df[Col.TILE_ID]) == [3]
     assert not cropped_objects.has_crs
     assert cropped_objects.df.geometry[0].equals(box(10, 10, 31, 31))
     assert list(cropped_objects.df[Col.CROP_ID]) == [0]
@@ -196,8 +196,8 @@ def test_a_crop_of_an_object_on_a_tile_saved_to_disk_is_read_from_the_source(rgb
     detections = Objects.build(
         geometry=[box(110, 110, 127, 127)],  # near the tile's bottom-right corner
         geom_kind=GeomKind.BOX,
-        parent_image_id=0,
-        parent_imagery=tiles,
+        tile_id=0,
+        tiles=tiles,
     )
     crops, _ = object_crops(detections, tile_size=64)
     assert list(crops.df[Col.SOURCE_PATH]) == [str(rgb_raster)]  # not tile_3.tif
@@ -211,8 +211,8 @@ def test_crops_of_objects_on_tiles_without_a_source(tiles_dir):
     detections = Objects.build(
         geometry=[box(100, 100, 121, 121), box(10, 10, 21, 21)],
         geom_kind=GeomKind.BOX,
-        parent_image_id=[1, 0],
-        parent_imagery=tiles,
+        tile_id=[1, 0],
+        tiles=tiles,
     )
     crops, cropped_objects = object_crops(detections, tile_size=64)
     # Each crop is read from its object's tile, past the tile's edges where it reaches them.
@@ -224,7 +224,7 @@ def test_crops_of_objects_on_tiles_without_a_source(tiles_dir):
     ]
     assert _squares(crops) == [(206, 178, 64), (-17, 273, 64)]
     # The objects stay on their tiles, in the tiles' pixels.
-    assert list(cropped_objects.df[Col.PARENT_IMAGE_ID]) == [1, 0]
+    assert list(cropped_objects.df[Col.TILE_ID]) == [1, 0]
     assert cropped_objects.df.geometry[0].equals(box(100, 100, 121, 121))
     assert cropped_objects.df.geometry[1].equals(box(10, 10, 21, 21))
 
@@ -248,8 +248,8 @@ def test_crops_of_objects_at_two_dates_keep_the_objects_order(rgb_raster, tmp_pa
         geometry=[box(90, 90, 110, 110), box(150, 150, 170, 170), box(92, 92, 112, 112)],
         geom_kind=GeomKind.BOX,
         crs="EPSG:32618",
-        parent_image_id=[1, 0, 0],
-        parent_imagery=sources,
+        tile_id=[1, 0, 0],
+        tiles=sources,
         columns={Col.INSTANCE_ID: [7, 9, 7]},  # the first and last are the same crown
     )
     crops, cropped_objects = object_crops(crowns, tile_size=64)
@@ -260,7 +260,7 @@ def test_crops_of_objects_at_two_dates_keep_the_objects_order(rgb_raster, tmp_pa
     # Each crop has its own id, whatever its crown.
     assert list(crops.df[Col.CROP_ID]) == [0, 1, 2]
     # Each crown stays on the source of its date, with its crop.
-    assert list(cropped_objects.df[Col.PARENT_IMAGE_ID]) == [1, 0, 0]
+    assert list(cropped_objects.df[Col.TILE_ID]) == [1, 0, 0]
     assert list(cropped_objects.df[Col.CROP_ID]) == [0, 1, 2]
 
 
@@ -331,7 +331,7 @@ def test_sizes_that_can_t_be(sizes, rgb_raster):
 
 def test_objects_without_an_image():
     objects = Objects.build(geometry=[box(0, 0, 1, 1)], geom_kind=GeomKind.BOX)
-    with pytest.raises(ValueError, match="Every object needs its image"):
+    with pytest.raises(ValueError, match="Every object needs its tile"):
         object_crops(objects, tile_size=64)
 
 
@@ -341,8 +341,8 @@ def test_objects_on_images_without_a_file_or_a_source_file(rgb_raster):
     objects = Objects.build(
         geometry=[box(0, 0, 1, 1)],
         geom_kind=GeomKind.BOX,
-        parent_image_id=0,
-        parent_imagery=windows,
+        tile_id=0,
+        tiles=windows,
     )
     with pytest.raises(ValueError, match="neither a file nor a source file"):
         object_crops(objects, tile_size=64)

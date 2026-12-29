@@ -67,7 +67,7 @@ def _geodataset_crops(raster_path, labels, tmp_path, crop):
 def test_same_crops_as_geodataset_on_the_real_crop(crop, real_raster, tmp_path):
     labels = _labels(real_raster)
     old = _geodataset_crops(real_raster, labels, tmp_path, crop)
-    objects = Objects.from_file(labels, parent_imagery=Sources.from_paths(real_raster))
+    objects = Objects.from_file(labels, tiles=Sources.from_paths(real_raster))
     crops, cropped_objects = object_crops(objects, min_intersection_ratio=0.5, **crop)
     # The box a quarter inside the raster is left out by both.
     assert len(crops) == len(old) == 3

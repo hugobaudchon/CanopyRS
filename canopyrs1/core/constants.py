@@ -9,13 +9,13 @@ files saved before the change.
 class Col:
     """The names of the table columns."""
 
-    # Ids: each table has one column that says which thing a row is (see also SOURCE_ID).
+    # Ids: each table has one column that says which thing a row is.
+    SOURCE_ID = "source_id"  # also on the tiles and crops cut from the source
     TILE_ID = "tile_id"  # shared by a tile's rows on several sources
-    CROP_ID = "crop_id"  # also in objects: the crop cut around the object, once crops are made
+    CROP_ID = "crop_id"
     OBJECT_ID = "object_id"
-
-    # Links to rows of other tables.
-    PARENT_IMAGE_ID = "parent_image_id"  # in objects: the image the object was found on
+    # An object also has the TILE_ID of the tile it is on, and the CROP_ID of the crop cut around
+    # it, once crops are made.
 
     # Dates and modalities.
     MODALITY = "modality"  # see Modality
@@ -25,7 +25,6 @@ class Col:
     # Images.
     PATH = "path"  # the image's own file; empty for a window of its source file
     SOURCE_PATH = "source_path"  # the raster the image was cut from, if any
-    SOURCE_ID = "source_id"  # a source's id, also on the tiles and crops cut from it
     GEOREF = "georef"  # the image's georef (see core/geometry/georef.py)
     BANDS = "bands"  # the band numbers to read, starting at 1 (see RGB_BANDS)
     LAZY_CONDITIONS = "lazy_conditions"  # when to skip a window, once read (see should_skip)

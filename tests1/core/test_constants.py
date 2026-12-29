@@ -12,7 +12,6 @@ def test_column_names():
     assert _names(Col) == {
         "TILE_ID": "tile_id",
         "OBJECT_ID": "object_id",
-        "PARENT_IMAGE_ID": "parent_image_id",
         "CROP_ID": "crop_id",
         "MODALITY": "modality",
         "TIMESTAMP": "timestamp",

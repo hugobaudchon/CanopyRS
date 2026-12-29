@@ -27,8 +27,8 @@ def _boxes_on_tiles():
     boxes = Objects.build(
         geometry=[box(0, 0, 10, 10), box(5, 5, 20, 20), box(30, 30, 40, 40)],
         geom_kind=GeomKind.BOX,
-        parent_image_id=[0, 0, 1],
-        parent_imagery=tiles,
+        tile_id=[0, 0, 1],
+        tiles=tiles,
         columns={Col.DETECTOR_SCORE: [0.9, 0.8, 0.7]},
     )
     return tiles, boxes
@@ -37,16 +37,16 @@ def _boxes_on_tiles():
 def test_build():
     tiles, boxes = _boxes_on_tiles()
     assert list(boxes.df[Col.OBJECT_ID]) == [0, 1, 2]
-    assert list(boxes.df[Col.PARENT_IMAGE_ID]) == [0, 0, 1]
+    assert list(boxes.df[Col.TILE_ID]) == [0, 0, 1]
     assert (boxes.df[Col.GEOM_KIND] == GeomKind.BOX).all()
-    assert boxes.parent_imagery is tiles
+    assert boxes.tiles is tiles
     assert not boxes.has_crs
 
 
 def test_build_nothing():
     empty = Objects.build(geometry=[], geom_kind=GeomKind.BOX)
     assert len(empty) == 0
-    assert {Col.OBJECT_ID, Col.PARENT_IMAGE_ID} <= set(empty.df.columns)
+    assert {Col.OBJECT_ID, Col.TILE_ID} <= set(empty.df.columns)
 
 
 def test_an_unknown_geom_kind():
@@ -55,7 +55,7 @@ def test_an_unknown_geom_kind():
 
 
 # =============================================================================
-# get_geometry_in_image_coords
+# get_geometry_in_tile_coords
 # =============================================================================
 
 
@@ -101,14 +101,14 @@ def _detections(tiles):
     return Objects.build(
         geometry=[box(100, 100, 110, 110)] * 4,
         geom_kind=GeomKind.BOX,
-        parent_image_id=[0, 2, 1, 3],
-        parent_imagery=tiles,
+        tile_id=[0, 2, 1, 3],
+        tiles=tiles,
     )
 
 
 def test_pixel_objects_into_their_image_s_crs():
     _, tiles = _two_zones()
-    geometry = _detections(tiles).get_geometry_in_image_coords()
+    geometry = _detections(tiles).get_geometry_in_tile_coords()
     assert geometry.crs is None  # the images are in two CRSs
     # Pixel (100, 100) is 10 m right of and below each tile's top-left corner; tile 1 (row 2)
     # starts 102.4 m right of its ortho's.
@@ -119,13 +119,13 @@ def test_pixel_objects_into_their_image_s_crs():
 
 def test_pixel_objects_in_pixels_are_unchanged():
     _, tiles = _two_zones()
-    geometry = _detections(tiles).get_geometry_in_image_coords(pixels=True)
+    geometry = _detections(tiles).get_geometry_in_tile_coords(pixels=True)
     assert all(_same(g, box(100, 100, 110, 110)) for g in geometry)
 
 
 def test_crs_objects_into_their_image_s_crs_and_pixels():
     _, tiles = _two_zones()
-    in_images = _detections(tiles).get_geometry_in_image_coords()
+    in_images = _detections(tiles).get_geometry_in_tile_coords()
     # The same boxes in one CRS for the whole table, zone 18N: the zone 19N ones are reprojected.
     zone_19 = gpd.GeoSeries(in_images[[1, 3]].to_list(), crs="EPSG:32619").to_crs("EPSG:32618")
     moved = [*in_images[[0, 2]], *zone_19]
@@ -133,13 +133,13 @@ def test_crs_objects_into_their_image_s_crs_and_pixels():
         geometry=moved,
         geom_kind=GeomKind.BOX,
         crs="EPSG:32618",
-        parent_image_id=[0, 1, 2, 3],
-        parent_imagery=tiles,
+        tile_id=[0, 1, 2, 3],
+        tiles=tiles,
     )
-    back = in_zone_18.get_geometry_in_image_coords()
+    back = in_zone_18.get_geometry_in_tile_coords()
     for got, expected in zip(back, in_images[[0, 2, 1, 3]]):
         assert _same(got, expected)
-    for got in in_zone_18.get_geometry_in_image_coords(pixels=True):
+    for got in in_zone_18.get_geometry_in_tile_coords(pixels=True):
         assert _same(got, box(100, 100, 110, 110))
 
 
@@ -149,12 +149,12 @@ def test_objects_without_an_image():
     missing = Objects.build(
         geometry=[Point(0, 0)] * 2,
         geom_kind=GeomKind.POINT,
-        parent_image_id=[0, None],
-        parent_imagery=tiles,
+        tile_id=[0, None],
+        tiles=tiles,
     )
     for objects in (lone, missing):
-        with pytest.raises(ValueError, match="Every object needs its image"):
-            objects.get_geometry_in_image_coords()
+        with pytest.raises(ValueError, match="Every object needs its tile"):
+            objects.get_geometry_in_tile_coords()
 
 
 def test_tiles_of_a_raster_without_a_crs():
@@ -172,11 +172,11 @@ def test_tiles_of_a_raster_without_a_crs():
     objects = Objects.build(
         geometry=[box(100, 100, 110, 110)],
         geom_kind=GeomKind.BOX,
-        parent_image_id=0,
-        parent_imagery=tiles,
+        tile_id=0,
+        tiles=tiles,
     )
     in_raster = box(1124, 612, 1134, 622)
-    assert _same(objects.get_geometry_in_image_coords()[0], in_raster)
+    assert _same(objects.get_geometry_in_tile_coords()[0], in_raster)
 
 
 # =============================================================================
@@ -190,7 +190,7 @@ def test_boxes_from_a_geopackage(box_labels):
     assert (boxes.df[Col.GEOM_KIND] == GeomKind.BOX).all()
     assert list(boxes.df["class"]) == [0, 0, 0, 0]  # every column of the file is kept
     assert boxes.df.crs == "EPSG:32618"
-    assert boxes.parent_imagery is None and boxes.df[Col.PARENT_IMAGE_ID].isna().all()
+    assert boxes.tiles is None and boxes.df[Col.TILE_ID].isna().all()
 
 
 def test_masks_from_a_geopackage(polygon_labels):
@@ -223,25 +223,25 @@ def test_the_file_s_own_kinds_are_kept():
 
 def test_objects_on_a_single_raster(rgb_raster, box_labels):
     sources = Sources.from_paths(rgb_raster)
-    boxes = Objects.from_file(box_labels, parent_imagery=sources)
-    assert boxes.parent_imagery is sources
-    assert list(boxes.df[Col.PARENT_IMAGE_ID]) == [0, 0, 0, 0]
+    boxes = Objects.from_file(box_labels, tiles=sources)
+    assert boxes.tiles is sources
+    assert list(boxes.df[Col.TILE_ID]) == [0, 0, 0, 0]
     # The first box, 10 to 30 m from the raster's bottom-left corner, in its 1 m pixels.
-    in_pixels = boxes.get_geometry_in_image_coords(pixels=True)
+    in_pixels = boxes.get_geometry_in_tile_coords(pixels=True)
     assert _same(in_pixels[0], box(10, 226, 30, 246))
 
 
 def test_objects_on_several_rasters(rgb_raster, box_labels):
     sources = Sources.from_paths([rgb_raster, rgb_raster], timestamp=[0, 1])  # two dates
-    with pytest.raises(ValueError, match="need a parent_image_id column"):
-        Objects.from_file(box_labels, parent_imagery=sources)
+    with pytest.raises(ValueError, match="need a tile_id column"):
+        Objects.from_file(box_labels, tiles=sources)
     gdf = gpd.read_file(box_labels)
-    gdf[Col.PARENT_IMAGE_ID] = [0, 1, 1, 0]
-    boxes = Objects.from_file(gdf, parent_imagery=sources)
-    assert list(boxes.df[Col.PARENT_IMAGE_ID]) == [0, 1, 1, 0]
-    gdf[Col.PARENT_IMAGE_ID] = [0, 1, 2, 0]
+    gdf[Col.TILE_ID] = [0, 1, 1, 0]
+    boxes = Objects.from_file(gdf, tiles=sources)
+    assert list(boxes.df[Col.TILE_ID]) == [0, 1, 1, 0]
+    gdf[Col.TILE_ID] = [0, 1, 2, 0]
     with pytest.raises(ValueError, match="ids outside its parent Sources"):
-        Objects.from_file(gdf, parent_imagery=sources)
+        Objects.from_file(gdf, tiles=sources)
 
 
 UNSUPPORTED_GEOMETRIES = [LineString([(0, 0), (1, 1)]), None]
@@ -268,12 +268,12 @@ def test_an_empty_file(tmp_path):
 def test_one_object_per_crop(tiles_dir):
     crops = Crops.from_image_dir(tiles_dir)
     objects = Objects.from_imagery(crops)
-    assert list(objects.df[Col.PARENT_IMAGE_ID]) == [0, 1]
+    assert list(objects.df[Col.TILE_ID]) == [0, 1]
     assert (objects.df[Col.GEOM_KIND] == GeomKind.BOX).all()
-    assert objects.parent_imagery is crops and not objects.has_crs
+    assert objects.tiles is crops and not objects.has_crs
     assert all(_same(g, box(0, 0, 128, 128)) for g in objects.df.geometry)
     # In their images' CRS, each object is its crop's footprint.
-    for got, footprint in zip(objects.get_geometry_in_image_coords(), crops.df.geometry):
+    for got, footprint in zip(objects.get_geometry_in_tile_coords(), crops.df.geometry):
         assert _same(got, footprint)
     # What the classifier needs.
     assert Need(Objects, columns=(Col.CROP_ID,)).check(objects.schema()) == []
@@ -302,7 +302,7 @@ def test_one_object_per_tile_of_a_raster_without_a_crs():
     tiles = Tiles.build(georef=[tile])
     objects = Objects.from_imagery(tiles)
     assert _same(objects.df.geometry[0], box(0, 0, 256, 128))
-    assert _same(objects.get_geometry_in_image_coords()[0], box(1024, 512, 1280, 640))
+    assert _same(objects.get_geometry_in_tile_coords()[0], box(1024, 512, 1280, 640))
 
 
 def test_one_object_per_image_of_nothing():
@@ -319,7 +319,7 @@ def test_select_objects():
     kept = boxes.select([2, 0])
     assert list(kept.df[Col.OBJECT_ID]) == [0, 1]
     # On the same images.
-    assert kept.parent_imagery is tiles and list(kept.df[Col.PARENT_IMAGE_ID]) == [1, 0]
+    assert kept.tiles is tiles and list(kept.df[Col.TILE_ID]) == [1, 0]
     assert list(kept.df[Col.DETECTOR_SCORE]) == [0.7, 0.9]
     assert kept.df.geometry[0].equals(boxes.df.geometry[2])
 
@@ -357,21 +357,21 @@ def test_select_objects_checks_them_like_build():
 def test_select_objects_onto_other_images():
     _, boxes = _boxes_on_tiles()
     crops = _images(3)  # one crop per box
-    on_crops = boxes.select([0, 1, 2], parent_image_id=[2, 0, 1], parent_imagery=crops)
-    assert on_crops.parent_imagery is crops
-    assert list(on_crops.df[Col.PARENT_IMAGE_ID]) == [2, 0, 1]
+    on_crops = boxes.select([0, 1, 2], tile_id=[2, 0, 1], tiles=crops)
+    assert on_crops.tiles is crops
+    assert list(on_crops.df[Col.TILE_ID]) == [2, 0, 1]
     assert list(on_crops.df[Col.DETECTOR_SCORE]) == [0.9, 0.8, 0.7]
     # The new ids are checked against the new images.
-    with pytest.raises(ValueError, match="parent_image_id has ids outside its parent Images"):
-        boxes.select([0], parent_image_id=[5], parent_imagery=crops)
+    with pytest.raises(ValueError, match="tile_id has ids outside its parent Images"):
+        boxes.select([0], tile_id=[5], tiles=crops)
 
 
 def test_select_onto_other_images_needs_both():
     _, boxes = _boxes_on_tiles()
-    with pytest.raises(ValueError, match="Give both parent_image_id and parent_imagery"):
-        boxes.select([0], parent_image_id=[0])
-    with pytest.raises(ValueError, match="Give both parent_image_id and parent_imagery"):
-        boxes.select([0], parent_imagery=_images())
+    with pytest.raises(ValueError, match="Give both tile_id and tiles"):
+        boxes.select([0], tile_id=[0])
+    with pytest.raises(ValueError, match="Give both tile_id and tiles"):
+        boxes.select([0], tiles=_images())
 
 
 def test_select_pixel_objects_onto_images_with_another_georef():
@@ -385,21 +385,21 @@ def test_select_pixel_objects_onto_images_with_another_georef():
     boxes = Objects.build(
         geometry=[box(600, 10, 610, 20)],
         geom_kind=GeomKind.BOX,
-        parent_image_id=0,
-        parent_imagery=tiles,
+        tile_id=0,
+        tiles=tiles,
     )
-    moved_as_is = boxes.select([0], parent_image_id=0, parent_imagery=windows)
-    before = boxes.get_geometry_in_image_coords()[0]
-    after = moved_as_is.get_geometry_in_image_coords()[0]
+    moved_as_is = boxes.select([0], tile_id=0, tiles=windows)
+    before = boxes.get_geometry_in_tile_coords()[0]
+    after = moved_as_is.get_geometry_in_tile_coords()[0]
     assert after.bounds[0] - before.bounds[0] == pytest.approx(50)  # 500 px of 0.1 m
     # Given in the window's pixels, it stays where it was.
     in_window = boxes.select(
         [0],
         columns={Col.GEOMETRY: [box(100, 10, 110, 20)]},
-        parent_image_id=0,
-        parent_imagery=windows,
+        tile_id=0,
+        tiles=windows,
     )
-    assert _same(in_window.get_geometry_in_image_coords()[0], before)
+    assert _same(in_window.get_geometry_in_tile_coords()[0], before)
 
 
 # =============================================================================
@@ -413,8 +413,8 @@ def _boxes_with_crops():
     boxes = Objects.build(
         geometry=[box(0, 0, 10, 10), box(5, 5, 20, 20), box(30, 30, 40, 40)],
         geom_kind=GeomKind.BOX,
-        parent_image_id=[0, 0, 1],
-        parent_imagery=tiles,
+        tile_id=[0, 0, 1],
+        tiles=tiles,
         crop_id=[2, 0, 1],
         crops=crops,
     )
@@ -424,7 +424,7 @@ def _boxes_with_crops():
 def test_objects_with_crops_stay_on_their_images():
     tiles, crops, boxes = _boxes_with_crops()
     assert boxes.crops is crops and list(boxes.df[Col.CROP_ID]) == [2, 0, 1]
-    assert boxes.parent_imagery is tiles and list(boxes.df[Col.PARENT_IMAGE_ID]) == [0, 0, 1]
+    assert boxes.tiles is tiles and list(boxes.df[Col.TILE_ID]) == [0, 0, 1]
 
 
 def test_objects_have_no_crops_until_some_are_cut():
@@ -455,7 +455,7 @@ def test_selected_objects_keep_their_crops():
     tiles, crops, boxes = _boxes_with_crops()
     kept = boxes.select([2, 0])
     assert kept.crops is crops and list(kept.df[Col.CROP_ID]) == [1, 2]
-    assert kept.parent_imagery is tiles and list(kept.df[Col.PARENT_IMAGE_ID]) == [1, 0]
+    assert kept.tiles is tiles and list(kept.df[Col.TILE_ID]) == [1, 0]
 
 
 def test_select_objects_with_their_crops():
@@ -464,7 +464,7 @@ def test_select_objects_with_their_crops():
     cropped = boxes.select([0, 1, 2], crop_id=[2, 0, 1], crops=crops)
     assert cropped.crops is crops and list(cropped.df[Col.CROP_ID]) == [2, 0, 1]
     # Still on the tiles they were found on.
-    assert cropped.parent_imagery is tiles and list(cropped.df[Col.PARENT_IMAGE_ID]) == [0, 0, 1]
+    assert cropped.tiles is tiles and list(cropped.df[Col.TILE_ID]) == [0, 0, 1]
     assert Col.CROP_ID not in boxes.df.columns  # left as they were
     # The new ids are checked against the crops.
     with pytest.raises(ValueError, match="crop_id has ids outside its parent Images"):

@@ -27,8 +27,8 @@ def _pipeline_tables():
     boxes = Objects.build(
         geometry=[box(0, 0, 10, 10), box(20, 20, 30, 30)],
         geom_kind=GeomKind.BOX,
-        parent_image_id=0,
-        parent_imagery=tiles,
+        tile_id=0,
+        tiles=tiles,
         columns={Col.DETECTOR_SCORE: [0.9, 0.8]},
     )
     masks = boxes.select(
@@ -172,7 +172,7 @@ def test_the_empty_tables_of_a_step_that_found_nothing():
     empty = Objects.build(
         geometry=[],
         geom_kind=GeomKind.BOX,
-        parent_imagery=tiles,
+        tiles=tiles,
         columns={Col.DETECTOR_SCORE: []},
     )
     need = Need(Objects, columns=(Col.DETECTOR_SCORE,), on=Tiles)

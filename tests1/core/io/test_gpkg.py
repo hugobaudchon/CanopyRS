@@ -100,7 +100,7 @@ def test_the_real_crop_s_objects(real_raster, tmp_path):
     # Objects over the real crop, in its CRS, keep their coordinates to the millimetre.
     sources = Sources.from_paths(real_raster)
     objects = Objects.from_imagery(sources)
-    footprint = objects.get_geometry_in_image_coords()
+    footprint = objects.get_geometry_in_tile_coords()
     gdf = gpd.GeoDataFrame({"k": [1]}, geometry=footprint.to_list(), crs=sources.df.crs)
     back = gpd.read_file(write_gpkg(gdf, tmp_path / "real.gpkg"))
     assert back.crs == sources.df.crs

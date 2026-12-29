@@ -16,7 +16,7 @@ def split_by_aoi(
     AOIs first appear. ``tiles`` are copies assigned to AOIs (see ``assign_to_aois``), and
     ``objects``, if given, are on them: each goes with its tile. Each AOI's tables are new ones
     (see ``select``). Raises a ValueError if ``objects`` aren't on ``tiles``."""
-    if objects is not None and objects.parent_imagery is not tiles:
+    if objects is not None and objects.tiles is not tiles:
         raise ValueError("The objects to split must be on the tiles to split")
 
     names = tiles.df[Col.AOI].to_numpy()
@@ -30,12 +30,12 @@ def split_by_aoi(
             continue
 
         # the AOI's objects, moved onto the AOI's tiles
-        image_ids = objects.df[Col.PARENT_IMAGE_ID].to_numpy()
+        image_ids = objects.df[Col.TILE_ID].to_numpy()
         object_ids = np.flatnonzero(np.isin(image_ids, tile_ids))
         fold_objects = objects.select(
             object_ids,
-            parent_image_id=np.searchsorted(tile_ids, image_ids[object_ids]),
-            parent_imagery=fold_tiles,
+            tile_id=np.searchsorted(tile_ids, image_ids[object_ids]),
+            tiles=fold_tiles,
         )
         folds[name] = (fold_tiles, fold_objects)
     return folds

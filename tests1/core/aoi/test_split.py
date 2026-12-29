@@ -66,8 +66,8 @@ def test_split_objects_with_their_tile():
     objects = Objects.build(
         geometry=[box(0, 0, 5, 5)] * 5,
         geom_kind=GeomKind.BOX,
-        parent_image_id=[4, 0, 2, 1, 3],
-        parent_imagery=assigned,
+        tile_id=[4, 0, 2, 1, 3],
+        tiles=assigned,
         columns={Col.DETECTOR_SCORE: [0.1, 0.2, 0.3, 0.4, 0.5]},
     )
     folds = split_by_aoi(assigned, objects)
@@ -75,12 +75,12 @@ def test_split_objects_with_their_tile():
     valid_tiles, valid_objects = folds["valid"]
 
     # Each fold's objects are on its own tiles, with their score.
-    assert train_objects.parent_imagery is train_tiles
+    assert train_objects.tiles is train_tiles
     assert list(train_objects.df[Col.DETECTOR_SCORE]) == [0.2, 0.4]
-    assert list(train_objects.df[Col.PARENT_IMAGE_ID]) == [0, 1]
-    assert valid_objects.parent_imagery is valid_tiles
+    assert list(train_objects.df[Col.TILE_ID]) == [0, 1]
+    assert valid_objects.tiles is valid_tiles
     assert list(valid_objects.df[Col.DETECTOR_SCORE]) == [0.1, 0.3, 0.5]
-    assert list(valid_objects.df[Col.PARENT_IMAGE_ID]) == [2, 0, 1]
+    assert list(valid_objects.df[Col.TILE_ID]) == [2, 0, 1]
     # Every object is in exactly one fold.
     assert len(train_objects) + len(valid_objects) == len(objects)
 
@@ -90,8 +90,8 @@ def test_a_fold_without_objects():
     objects = Objects.build(
         geometry=[box(0, 0, 5, 5)],
         geom_kind=GeomKind.BOX,
-        parent_image_id=[0],
-        parent_imagery=assigned,
+        tile_id=[0],
+        tiles=assigned,
     )
     folds = split_by_aoi(assigned, objects)
     assert len(folds["train"][1]) == 1 and len(folds["valid"][1]) == 0

@@ -31,8 +31,8 @@ def test_same_coco_file_as_geodataset(tiles_dir, tmp_path):
     objects = Objects.build(
         geometry=[Point(64, 64).buffer(10), box(10, 6, 30, 16), box(50, 50, 60, 70.5)],
         geom_kind=[GeomKind.MASK, GeomKind.BOX, GeomKind.BOX],
-        parent_image_id=[1, 0, 0],
-        parent_imagery=tiles,
+        tile_id=[1, 0, 0],
+        tiles=tiles,
         columns={
             "species": ["PIGL", "Pinaceae", "Picea"],
             Col.DETECTOR_SCORE: [0.7, 0.9, 0.8],
@@ -52,7 +52,7 @@ def test_same_coco_file_as_geodataset(tiles_dir, tmp_path):
     )
 
     gdf = gpd.GeoDataFrame(objects.df.drop(columns=Col.GEOMETRY), geometry=objects.df.geometry)
-    gdf["tile_path"] = tiles.df[Col.PATH].to_numpy()[objects.df[Col.PARENT_IMAGE_ID]]
+    gdf["tile_path"] = tiles.df[Col.PATH].to_numpy()[objects.df[Col.TILE_ID]]
     with open(os.devnull, "w") as devnull, redirect_stdout(devnull):
         COCOGenerator.from_gdf(
             description="parity",

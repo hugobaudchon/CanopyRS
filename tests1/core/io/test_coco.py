@@ -138,8 +138,8 @@ def _objects_on_tiles(tiles_dir, **columns):
     return Objects.build(
         geometry=[box(10, 6, 30, 16), box(50, 50, 60, 70), Point(64, 64).buffer(10)],
         geom_kind=[GeomKind.BOX, GeomKind.BOX, GeomKind.MASK],
-        parent_image_id=[0, 0, 1],
-        parent_imagery=tiles,
+        tile_id=[0, 0, 1],
+        tiles=tiles,
         columns=columns,
     )
 
@@ -182,8 +182,8 @@ def test_objects_in_a_crs_are_moved_into_their_tile_s_pixels(tiles_dir, tmp_path
         geometry=[box(10, 234, 30, 250)],
         geom_kind=GeomKind.BOX,
         crs=tiles.df.crs,
-        parent_image_id=0,
-        parent_imagery=tiles,
+        tile_id=0,
+        tiles=tiles,
     )
     annotation = _read(write_coco(objects, tmp_path / "coco.json"))["annotations"][0]
     assert annotation["bbox"] == pytest.approx([10, 6, 20, 16])
@@ -194,8 +194,8 @@ def test_images_without_objects_are_kept(tiles_dir, tmp_path):
     objects = Objects.build(
         geometry=[box(0, 0, 5, 5)],
         geom_kind=GeomKind.BOX,
-        parent_image_id=1,
-        parent_imagery=tiles,
+        tile_id=1,
+        tiles=tiles,
     )
     coco = _read(write_coco(objects, tmp_path / "coco.json"))
     assert [image["file_name"] for image in coco["images"]] == ["tile_0.tif", "tile_1.tif"]
@@ -215,8 +215,8 @@ def test_images_need_a_file_of_their_own(tmp_path):
     objects = Objects.build(
         geometry=[box(0, 0, 5, 5)],
         geom_kind=GeomKind.BOX,
-        parent_image_id=0,
-        parent_imagery=windows,
+        tile_id=0,
+        tiles=windows,
     )
     with pytest.raises(ValueError, match="write the tiles to disk first"):
         write_coco(objects, tmp_path / "coco.json")
@@ -345,8 +345,8 @@ def test_read_back_what_was_written(tiles_dir, tmp_path):
         str(tiles_dir / "tile_0.tif"),
         str(tiles_dir / "tile_1.tif"),
     ]
-    assert back.parent_imagery is tiles and not back.has_crs
-    assert list(back.df[Col.PARENT_IMAGE_ID]) == [0, 0, 1]
+    assert back.tiles is tiles and not back.has_crs
+    assert list(back.df[Col.TILE_ID]) == [0, 0, 1]
     assert list(back.df[Col.GEOM_KIND]) == [GeomKind.BOX, GeomKind.BOX, GeomKind.MASK]
     for got, expected in zip(back.df.geometry, objects.df.geometry):
         assert got.hausdorff_distance(expected) < 1e-9
@@ -377,7 +377,7 @@ def test_annotations_without_a_segmentation_are_boxes(tiles_dir, tmp_path):
     path = tmp_path / "boxes.json"
     path.write_text(json.dumps(coco))
     tiles, objects = read_coco(path, tiles_dir)
-    assert len(tiles) == 1 and list(objects.df[Col.PARENT_IMAGE_ID]) == [0, 0]
+    assert len(tiles) == 1 and list(objects.df[Col.TILE_ID]) == [0, 0]
     assert objects.df.geometry[0].equals(box(10, 20, 40, 60))
     assert (objects.df[Col.GEOM_KIND] == GeomKind.BOX).all()
     assert Col.SCORE not in objects.df.columns  # no annotation has one

@@ -100,8 +100,8 @@ def test_starting_from_other_tables():
     boxes = Objects.build(
         geometry=[box(0, 0, 10, 10)],
         geom_kind=GeomKind.BOX,
-        parent_image_id=0,
-        parent_imagery=tiles,
+        tile_id=0,
+        tiles=tiles,
         columns={Col.DETECTOR_SCORE: [0.9]},
     )
     simulated = simulate([tiles, boxes], [Aggregator(), CropTilerizer(), Classifier()])

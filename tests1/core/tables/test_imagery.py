@@ -116,16 +116,16 @@ def test_objects_found_on_tiles():
     boxes = Objects.build(
         geometry=[box(0, 0, 10, 10), box(5, 5, 20, 20)],
         geom_kind=GeomKind.BOX,
-        parent_image_id=[1, 3],
-        parent_imagery=tiles,
+        tile_id=[1, 3],
+        tiles=tiles,
     )
-    assert boxes.parent_imagery is tiles
-    with pytest.raises(ValueError, match="parent_image_id has ids outside its parent Tiles"):
+    assert boxes.tiles is tiles
+    with pytest.raises(ValueError, match="tile_id has ids outside its parent Tiles"):
         Objects.build(
             geometry=[box(0, 0, 1, 1)],
             geom_kind=GeomKind.BOX,
-            parent_image_id=[4],
-            parent_imagery=tiles,
+            tile_id=[4],
+            tiles=tiles,
         )
 
 
