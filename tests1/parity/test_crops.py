@@ -71,7 +71,7 @@ def test_same_crops_as_geodataset_on_the_real_crop(crop, real_raster, tmp_path):
     crops, cropped_objects = object_crops(objects, min_intersection_ratio=0.5, **crop)
     # The box a quarter inside the raster is left out by both.
     assert len(crops) == len(old) == 3
-    assert list(cropped_objects.df[Col.PARENT_OBJECT_ID]) == [0, 1, 2]
+    assert list(crops.df[Col.INSTANCE_ID]) == [0, 1, 2]
     for metadata, georef in zip(old, crops.df[Col.GEOREF]):
         assert (georef["width"], georef["height"]) == (metadata["width"], metadata["height"])
         assert georef["transform"] == pytest.approx(list(metadata["transform"])[:6], abs=1e-6)

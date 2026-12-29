@@ -150,12 +150,10 @@ def test_crops_of_objects_on_a_source(rgb_raster):
     assert list(crops.get_disk_paths()) == [str(rgb_raster)] * 2
     assert list(crops.df[Col.MODALITY]) == [Modality.RGB] * 2
     assert list(crops.df[Col.BANDS]) == [[1, 2, 3]] * 2
-    # The objects are still on their source, each with its crop and the object it came from.
+    # The objects are still on their source, each with its crop.
     assert cropped_objects.parent_imagery is objects.parent_imagery
     assert list(cropped_objects.df[Col.PARENT_IMAGE_ID]) == [0, 0]
     assert cropped_objects.crops is crops and list(cropped_objects.df[Col.CROP_ID]) == [0, 1]
-    assert cropped_objects.parent_objects is objects
-    assert list(cropped_objects.df[Col.PARENT_OBJECT_ID]) == [0, 1]
     # They keep their geometry.
     assert cropped_objects.has_crs
     assert cropped_objects.df.geometry[0].equals(box(90, 90, 110, 110))
@@ -183,7 +181,7 @@ def test_crops_of_objects_on_lazy_tiles(rgb_raster):
     assert not cropped_objects.has_crs
     assert cropped_objects.df.geometry[0].equals(box(10, 10, 31, 31))
     assert list(cropped_objects.df[Col.CROP_ID]) == [0]
-    assert list(cropped_objects.get_column(Col.DETECTOR_SCORE)) == [0.9]
+    assert list(cropped_objects.df[Col.DETECTOR_SCORE]) == [0.9]
 
 
 def test_a_crop_of_an_object_on_a_tile_saved_to_disk_is_read_from_the_source(rgb_raster):
@@ -289,8 +287,7 @@ def test_objects_too_far_outside_their_file_are_left_out(rgb_raster):
     objects = _on_source(rgb_raster, OUTSIDE)
     crops, cropped_objects = object_crops(objects, tile_size=64, min_intersection_ratio=0.5)
     assert len(crops) == len(cropped_objects) == 2
-    # The objects kept point to their crops, and to the objects they came from.
-    assert list(cropped_objects.df[Col.PARENT_OBJECT_ID]) == [0, 2]
+    # The objects kept, the first and the third, point to their crops.
     assert list(cropped_objects.df[Col.CROP_ID]) == [0, 1]
     assert list(crops.df[Col.INSTANCE_ID]) == [0, 2]
 

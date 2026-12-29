@@ -178,7 +178,7 @@ def object_crops(
     kept_ids = np.flatnonzero(kept)
     kept_images = images.iloc[kept_ids]
     if objects.has_column(Col.INSTANCE_ID):
-        instance_ids = objects.get_column(Col.INSTANCE_ID).to_numpy()[kept_ids]
+        instance_ids = objects.df[Col.INSTANCE_ID].to_numpy()[kept_ids]
     else:
         instance_ids = kept_ids
     crops = Crops.build(

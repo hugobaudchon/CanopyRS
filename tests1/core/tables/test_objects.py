@@ -21,9 +21,8 @@ def _images(n=2):
     return Images(pd.DataFrame({"name": [f"image{i}" for i in range(n)]}))
 
 
-def _history():
-    """Return (tiles, boxes, masks, kept): boxes found on tiles, masks made from the boxes, and
-    the masks kept by an aggregation step. Only the boxes are linked to the tiles."""
+def _boxes_on_tiles():
+    """Return (tiles, boxes): three boxes found on two tiles, with their detector score."""
     tiles = _images()
     boxes = Objects.build(
         geometry=[box(0, 0, 10, 10), box(5, 5, 20, 20), box(30, 30, 40, 40)],
@@ -32,85 +31,22 @@ def _history():
         parent_imagery=tiles,
         columns={Col.DETECTOR_SCORE: [0.9, 0.8, 0.7]},
     )
-    masks = Objects.build(
-        geometry=[Point(5, 5).buffer(4), Point(35, 35).buffer(4)],
-        geom_kind=GeomKind.MASK,
-        parent_object_id=[0, 2],
-        parent_objects=boxes,
-        columns={Col.SEGMENTER_SCORE: [0.6, 0.5]},
-    )
-    kept = Objects.build(
-        geometry=[Point(35, 35).buffer(4)],
-        geom_kind=GeomKind.MASK,
-        crs="EPSG:32618",
-        parent_object_id=[1],
-        parent_objects=masks,
-    )
-    return tiles, boxes, masks, kept
+    return tiles, boxes
 
 
 def test_build():
-    tiles, boxes, _, _ = _history()
+    tiles, boxes = _boxes_on_tiles()
     assert list(boxes.df[Col.OBJECT_ID]) == [0, 1, 2]
     assert list(boxes.df[Col.PARENT_IMAGE_ID]) == [0, 0, 1]
-    assert boxes.df[Col.PARENT_OBJECT_ID].isna().all()
     assert (boxes.df[Col.GEOM_KIND] == GeomKind.BOX).all()
-    assert boxes.parent_imagery is tiles and boxes.parent_objects is None
+    assert boxes.parent_imagery is tiles
     assert not boxes.has_crs
 
 
 def test_build_nothing():
     empty = Objects.build(geometry=[], geom_kind=GeomKind.BOX)
     assert len(empty) == 0
-    assert {Col.OBJECT_ID, Col.PARENT_IMAGE_ID, Col.PARENT_OBJECT_ID} <= set(empty.df.columns)
-
-
-def test_get_column_follows_the_history():
-    _, _, masks, kept = _history()
-    assert kept.get_column(Col.SEGMENTER_SCORE).tolist() == [0.5]  # one step back
-    assert kept.get_column(Col.DETECTOR_SCORE).tolist() == [0.7]  # two steps back
-    assert masks.get_column(Col.DETECTOR_SCORE).tolist() == [0.9, 0.7]
-    assert kept.get_column(Col.DETECTOR_SCORE).name == Col.DETECTOR_SCORE
-
-
-def test_an_object_without_a_parent_gets_a_missing_value():
-    _, boxes, _, _ = _history()
-    masks = Objects.build(
-        geometry=[Point(0, 0), Point(1, 1)],
-        geom_kind=GeomKind.POINT,
-        parent_object_id=[1, None],
-        parent_objects=boxes,
-    )
-    values = masks.get_column(Col.DETECTOR_SCORE)
-    assert values[0] == 0.8 and pd.isna(values[1])
-
-
-def test_get_column_when_no_table_has_it():
-    _, _, _, kept = _history()
-    with pytest.raises(KeyError, match="classifier_score"):
-        kept.get_column(Col.CLASSIFIER_SCORE)
-
-
-def test_has_column_follows_the_history():
-    _, _, _, kept = _history()
-    assert kept.has_column(Col.DETECTOR_SCORE)
-    assert kept.has_column(Col.SEGMENTER_SCORE)
-    assert not kept.has_column(Col.CLASSIFIER_SCORE)
-
-
-def test_get_parent_imagery_follows_the_history():
-    tiles, boxes, masks, kept = _history()
-    # Only the boxes are linked to the tiles: the masks and the kept masks find them through
-    # their history.
-    assert boxes.get_parent_imagery() is tiles
-    assert masks.get_parent_imagery() is tiles
-    assert kept.get_parent_imagery() is tiles
-    assert kept.parent_imagery is None and kept.parent_objects is masks
-
-
-def test_get_parent_imagery_without_any():
-    lone = Objects.build(geometry=[Point(0, 0)], geom_kind=GeomKind.POINT)
-    assert lone.get_parent_imagery() is None
+    assert {Col.OBJECT_ID, Col.PARENT_IMAGE_ID} <= set(empty.df.columns)
 
 
 def test_an_unknown_geom_kind():
@@ -118,19 +54,8 @@ def test_an_unknown_geom_kind():
         Objects.build(geometry=[box(0, 0, 1, 1)], geom_kind="polygon")
 
 
-def test_a_parent_object_id_outside_the_parent_objects():
-    _, boxes, _, _ = _history()
-    with pytest.raises(ValueError, match="parent_object_id has ids outside its parent Objects"):
-        Objects.build(
-            geometry=[Point(0, 0)],
-            geom_kind=GeomKind.POINT,
-            parent_object_id=[3],
-            parent_objects=boxes,
-        )
-
-
 # =============================================================================
-# get_geometry_in_image_coords and group_by_disk_path
+# get_geometry_in_image_coords
 # =============================================================================
 
 
@@ -230,58 +155,6 @@ def test_objects_without_an_image():
     for objects in (lone, missing):
         with pytest.raises(ValueError, match="Every object needs its image"):
             objects.get_geometry_in_image_coords()
-        with pytest.raises(ValueError, match="Every object needs its image"):
-            objects.group_by_disk_path()
-
-
-def test_group_by_disk_path():
-    _, tiles = _two_zones()
-    groups = _detections(tiles).group_by_disk_path()
-    assert [path for path, _ in groups] == ["zone_18.tif", "zone_19.tif"]  # first seen first
-    (_, zone_18), (_, zone_19) = groups
-    assert zone_18.crs == "EPSG:32618" and zone_19.crs == "EPSG:32619"
-    assert list(zone_18[Col.OBJECT_ID]) == [0, 2] and list(zone_18[Col.PARENT_IMAGE_ID]) == [0, 1]
-    assert list(zone_19[Col.OBJECT_ID]) == [1, 3] and list(zone_19[Col.PARENT_IMAGE_ID]) == [2, 3]
-    assert _same(zone_18.geometry[0], box(700010, 5039989, 700011, 5039990))
-    assert _same(zone_19.geometry[1], box(230010, 5039989, 230011, 5039990))
-
-
-def test_group_by_disk_path_with_tiles_on_disk():
-    sources, _ = _two_zones()
-    tiles = Tiles.build(
-        georef=[window_georef(ZONE_18, col_off=0, row_off=0, width=1024, height=1024)] * 2,
-        path=["tile_0.tif", None],
-        source_path="zone_18.tif",
-    )
-    objects = Objects.build(
-        geometry=[box(0, 0, 1, 1)] * 3,
-        geom_kind=GeomKind.BOX,
-        parent_image_id=[1, 0, 1],
-        parent_imagery=tiles,
-    )
-    groups = objects.group_by_disk_path()
-    assert [(path, list(gdf[Col.OBJECT_ID])) for path, gdf in groups] == [
-        ("zone_18.tif", [0, 2]),
-        ("tile_0.tif", [1]),
-    ]
-
-
-def test_group_by_disk_path_without_a_file_on_disk():
-    windows = Tiles.build(georef=[ZONE_18])  # no path, no parent
-    objects = Objects.build(
-        geometry=[box(0, 0, 1, 1)],
-        geom_kind=GeomKind.BOX,
-        parent_image_id=0,
-        parent_imagery=windows,
-    )
-    with pytest.raises(ValueError, match="no file on disk above their image"):
-        objects.group_by_disk_path()
-
-
-def test_group_by_disk_path_of_nothing():
-    _, tiles = _two_zones()
-    empty = Objects.build(geometry=[], geom_kind=GeomKind.BOX, parent_imagery=tiles)
-    assert empty.group_by_disk_path() == []
 
 
 def test_tiles_of_a_raster_without_a_crs():
@@ -304,9 +177,6 @@ def test_tiles_of_a_raster_without_a_crs():
     )
     in_raster = box(1124, 612, 1134, 622)
     assert _same(objects.get_geometry_in_image_coords()[0], in_raster)
-    [(path, gdf)] = objects.group_by_disk_path()
-    assert path == "no_crs.tif" and gdf.crs is None
-    assert _same(gdf.geometry[0], in_raster)
 
 
 # =============================================================================
@@ -445,18 +315,26 @@ def test_one_object_per_image_of_nothing():
 
 
 def test_select_objects():
-    tiles, boxes, _, _ = _history()
+    tiles, boxes = _boxes_on_tiles()
     kept = boxes.select([2, 0])
     assert list(kept.df[Col.OBJECT_ID]) == [0, 1]
-    assert kept.parent_objects is boxes and list(kept.df[Col.PARENT_OBJECT_ID]) == [2, 0]
     # On the same images.
     assert kept.parent_imagery is tiles and list(kept.df[Col.PARENT_IMAGE_ID]) == [1, 0]
-    assert list(kept.get_column(Col.DETECTOR_SCORE)) == [0.7, 0.9]
+    assert list(kept.df[Col.DETECTOR_SCORE]) == [0.7, 0.9]
     assert kept.df.geometry[0].equals(boxes.df.geometry[2])
 
 
+def test_selected_objects_keep_their_columns_step_after_step():
+    _, boxes = _boxes_on_tiles()
+    detections = boxes.select([0, 1, 2], columns={Col.INSTANCE_ID: [7, 8, 9]})
+    kept = detections.select([2, 0]).select([1])
+    # The same thing two steps later, with the score it was found with.
+    assert list(kept.df[Col.INSTANCE_ID]) == [7]
+    assert list(kept.df[Col.DETECTOR_SCORE]) == [0.9]
+
+
 def test_select_objects_with_new_columns():
-    _, boxes, _, _ = _history()
+    _, boxes = _boxes_on_tiles()
     trimmed = [box(0, 0, 5, 5), box(30, 30, 35, 35)]
     kept = boxes.select(
         [0, 2],
@@ -469,7 +347,7 @@ def test_select_objects_with_new_columns():
 
 
 def test_select_objects_checks_them_like_build():
-    _, boxes, _, _ = _history()
+    _, boxes = _boxes_on_tiles()
     with pytest.raises(ValueError, match="Unknown geom_kind"):
         boxes.select([0], columns={Col.GEOM_KIND: "polygon"})
     with pytest.raises(ValueError, match="has 2 values for 1 rows"):
@@ -477,19 +355,19 @@ def test_select_objects_checks_them_like_build():
 
 
 def test_select_objects_onto_other_images():
-    _, boxes, _, _ = _history()
+    _, boxes = _boxes_on_tiles()
     crops = _images(3)  # one crop per box
     on_crops = boxes.select([0, 1, 2], parent_image_id=[2, 0, 1], parent_imagery=crops)
-    assert on_crops.parent_imagery is crops and on_crops.parent_objects is boxes
+    assert on_crops.parent_imagery is crops
     assert list(on_crops.df[Col.PARENT_IMAGE_ID]) == [2, 0, 1]
-    assert list(on_crops.get_column(Col.DETECTOR_SCORE)) == [0.9, 0.8, 0.7]
+    assert list(on_crops.df[Col.DETECTOR_SCORE]) == [0.9, 0.8, 0.7]
     # The new ids are checked against the new images.
     with pytest.raises(ValueError, match="parent_image_id has ids outside its parent Images"):
         boxes.select([0], parent_image_id=[5], parent_imagery=crops)
 
 
 def test_select_onto_other_images_needs_both():
-    _, boxes, _, _ = _history()
+    _, boxes = _boxes_on_tiles()
     with pytest.raises(ValueError, match="Give both parent_image_id and parent_imagery"):
         boxes.select([0], parent_image_id=[0])
     with pytest.raises(ValueError, match="Give both parent_image_id and parent_imagery"):
@@ -550,7 +428,7 @@ def test_objects_with_crops_stay_on_their_images():
 
 
 def test_objects_have_no_crops_until_some_are_cut():
-    _, boxes, _, _ = _history()
+    _, boxes = _boxes_on_tiles()
     assert boxes.crops is None and not boxes.has_column(Col.CROP_ID)
 
 
@@ -565,7 +443,7 @@ def test_a_crop_id_outside_the_crops():
 
 
 def test_crops_need_both_their_ids_and_their_table():
-    _, boxes, _, _ = _history()
+    _, boxes = _boxes_on_tiles()
     for given in ({"crop_id": [0]}, {"crops": _images()}):
         with pytest.raises(ValueError, match="Give both crop_id and crops, or neither"):
             Objects.build(geometry=[box(0, 0, 1, 1)], geom_kind=GeomKind.BOX, **given)
@@ -581,7 +459,7 @@ def test_selected_objects_keep_their_crops():
 
 
 def test_select_objects_with_their_crops():
-    tiles, boxes, _, _ = _history()
+    tiles, boxes = _boxes_on_tiles()
     crops = _images(3)
     cropped = boxes.select([0, 1, 2], crop_id=[2, 0, 1], crops=crops)
     assert cropped.crops is crops and list(cropped.df[Col.CROP_ID]) == [2, 0, 1]

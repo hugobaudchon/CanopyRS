@@ -19,8 +19,8 @@ RASTER = make_georef(
 
 def _pipeline_tables():
     """Return (sources, tiles, boxes, masks, crops, classified): boxes found on tiles of a source,
-    masks made from the boxes (linked to them only), crops cut around the masks, and the masks
-    carried onto their crops by a classifier."""
+    masks made from the boxes, crops cut around the masks, and the masks carried onto their crops
+    by a classifier."""
     sources = Sources.build(georef=[RASTER], path="ortho.tif")
     tile = window_georef(RASTER, col_off=0, row_off=0, width=1024, height=1024)
     tiles = Tiles.build(georef=[tile], source_path="ortho.tif")
@@ -31,12 +31,13 @@ def _pipeline_tables():
         parent_imagery=tiles,
         columns={Col.DETECTOR_SCORE: [0.9, 0.8]},
     )
-    masks = Objects.build(
-        geometry=[box(1, 1, 9, 9), box(21, 21, 29, 29)],
-        geom_kind=GeomKind.MASK,
-        parent_object_id=[0, 1],
-        parent_objects=boxes,
-        columns={Col.SEGMENTER_SCORE: [0.7, 0.6]},
+    masks = boxes.select(
+        [0, 1],
+        columns={
+            Col.GEOMETRY: [box(1, 1, 9, 9), box(21, 21, 29, 29)],
+            Col.GEOM_KIND: GeomKind.MASK,
+            Col.SEGMENTER_SCORE: [0.7, 0.6],
+        },
     )
     crop = window_georef(tile, col_off=0, row_off=0, width=64, height=64)
     crops = Crops.build(georef=[crop, crop], source_path="ortho.tif")
@@ -46,8 +47,6 @@ def _pipeline_tables():
         crs="EPSG:32618",
         parent_image_id=[0, 1],
         parent_imagery=crops,
-        parent_object_id=[0, 1],
-        parent_objects=masks,
         columns={Col.CLASSIFIER_SCORE: [0.5, 0.4]},
     )
     return sources, tiles, boxes, masks, crops, classified
@@ -179,33 +178,18 @@ def test_the_schema_of_objects_found_on_tiles():
     assert schema.on is Tiles
     assert schema.has_crs is False
     assert Col.DETECTOR_SCORE in schema.columns
-    assert Col.PARENT_OBJECT_ID not in schema.columns
 
 
-def test_objects_offer_the_columns_and_imagery_of_their_history():
+def test_objects_made_from_others_offer_their_columns_and_imagery():
     _, _, _, masks, _, classified = _pipeline_tables()
-    # The masks are linked to the boxes only: they reach the tiles through them.
+    # The masks were made from the boxes: they have the boxes' score and tiles.
     schema = masks.schema()
-    assert schema.links == {"parent_imagery", "parent_objects"}
+    assert schema.links == {"parent_imagery"}
     assert schema.on is Tiles
     assert {Col.SEGMENTER_SCORE, Col.DETECTOR_SCORE} <= schema.columns
-    # Two steps further back, and on their own crops.
+    # Objects on crops.
     schema = classified.schema()
     assert schema.on is Crops and schema.has_crs is True
-    assert {Col.CLASSIFIER_SCORE, Col.SEGMENTER_SCORE, Col.DETECTOR_SCORE} <= schema.columns
-
-
-def test_a_column_without_values_hides_the_history_s():
-    # Like get_column, a column the objects have is read from them, even if its values are missing.
-    _, _, boxes, _, _, _ = _pipeline_tables()
-    rescored = Objects.build(
-        geometry=[box(0, 0, 10, 10)],
-        geom_kind=GeomKind.BOX,
-        parent_object_id=[0],
-        parent_objects=boxes,
-        columns={Col.DETECTOR_SCORE: [None]},
-    )
-    assert Col.DETECTOR_SCORE not in rescored.schema().columns
 
 
 def test_objects_without_imagery():

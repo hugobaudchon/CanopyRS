@@ -222,17 +222,9 @@ def test_images_need_a_file_of_their_own(tmp_path):
         write_coco(objects, tmp_path / "coco.json")
 
 
-def test_scores_and_attributes_found_in_the_history(tiles_dir, tmp_path):
+def test_scores_and_attributes_of_objects_made_from_others(tiles_dir, tmp_path):
     detections = _objects_on_tiles(tiles_dir, **{Col.DETECTOR_SCORE: [0.9, np.nan, 0.7]})
-    kept = Objects.build(
-        geometry=detections.df.geometry,
-        geom_kind=detections.df[Col.GEOM_KIND],
-        parent_image_id=detections.df[Col.PARENT_IMAGE_ID],
-        parent_imagery=detections.parent_imagery,
-        parent_object_id=[0, 1, 2],
-        parent_objects=detections,
-        columns={"height_m": [12.5, np.nan, 20.0]},
-    )
+    kept = detections.select([0, 1, 2], columns={"height_m": [12.5, np.nan, 20.0]})
     annotations = _read(
         write_coco(
             kept,

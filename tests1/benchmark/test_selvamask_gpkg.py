@@ -11,7 +11,7 @@ from canopyrs1.core.tables.objects import Objects
 pytestmark = pytest.mark.integration
 
 # The columns every objects table has, which the original files don't.
-TABLE_COLUMNS = [Col.OBJECT_ID, Col.GEOM_KIND, Col.PARENT_IMAGE_ID, Col.PARENT_OBJECT_ID]
+TABLE_COLUMNS = [Col.OBJECT_ID, Col.GEOM_KIND, Col.PARENT_IMAGE_ID]
 
 
 def _assert_same_rows(got, expected, columns):

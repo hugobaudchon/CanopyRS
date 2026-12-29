@@ -141,8 +141,7 @@ def write_coco(
       must have its own file, whose name the COCO file holds: write the tiles to disk first.
     - Annotations: one per object, in its order, with ids from 1 (see ``encode_annotation``; RLE
       segmentations if ``rle``). ``score_column`` gives each one's score, and
-      ``attribute_columns`` its ``other_attributes``. Columns are looked for in the objects'
-      history too (see ``Objects.get_column``).
+      ``attribute_columns`` its ``other_attributes``.
     - Categories: with a COCO ``categories`` list, each object's name in ``category_column`` is
       matched to a category's ``name`` or one of its ``other_names``. Without a list, there is a
       category per name in ``category_column``, numbered from 1 in the order of the names. A
@@ -170,13 +169,13 @@ def write_coco(
     ]
 
     # the categories
-    names = objects.get_column(category_column).to_list() if category_column else None
+    names = objects.df[category_column].to_list() if category_column else None
     coco_categories, category_ids = _coco_categories(names, categories, len(objects))
 
     # the annotations
     image_ids = objects.df[Col.PARENT_IMAGE_ID].astype(int).to_list()
-    scores = objects.get_column(score_column).to_list() if score_column else [None] * len(objects)
-    attributes = {column: objects.get_column(column).to_list() for column in attribute_columns}
+    scores = objects.df[score_column].to_list() if score_column else [None] * len(objects)
+    attributes = {column: objects.df[column].to_list() for column in attribute_columns}
     annotations = []
     for k, (polygon, image_id) in enumerate(zip(geometry, image_ids)):
         annotations.append(

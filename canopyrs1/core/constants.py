@@ -13,9 +13,8 @@ class Col:
     IMAGE_ID = "image_id"
     OBJECT_ID = "object_id"
 
-    # Links to the row each row came from: an object's image, a mask's box.
+    # Links to rows of other tables: an object's image, its crop.
     PARENT_IMAGE_ID = "parent_image_id"  # in objects: the image the object was found on
-    PARENT_OBJECT_ID = "parent_object_id"  # in objects
     CROP_ID = "crop_id"  # in objects: the crop cut around the object, once crops are made
 
     # Dates and modalities.
