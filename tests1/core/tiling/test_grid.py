@@ -127,7 +127,7 @@ def test_two_dates_share_the_grid(rgb_raster, tmp_path):
     sources = Sources.from_paths([rgb_raster, later], timestamp=[0, 1])
     tiles = grid_tiles(sources, tile_size=128)
     # Each window twice, once per date, one after the other, with the window's number.
-    assert list(tiles.df[Col.INSTANCE_ID]) == [0, 0, 1, 1, 2, 2, 3, 3]
+    assert list(tiles.df[Col.TILE_ID]) == [0, 0, 1, 1, 2, 2, 3, 3]
     assert list(tiles.df[Col.TIMESTAMP]) == [0, 1] * 4
     assert list(tiles.df[Col.SOURCE_PATH]) == [str(rgb_raster), str(later)] * 4
     assert list(tiles.df[Col.SOURCE_ID]) == [0, 1] * 4
@@ -169,7 +169,7 @@ def test_the_grid_only_covers_the_main_source(rgb_raster, tmp_path):
     assert list(main[Col.GEOREF]) == list(alone.df[Col.GEOREF])
     assert tiles.df.geometry.bounds.minx.min() == 0
     # Every window has a tile on the main source.
-    assert set(main[Col.INSTANCE_ID]) == set(tiles.df[Col.INSTANCE_ID])
+    assert set(main[Col.TILE_ID]) == set(tiles.df[Col.TILE_ID])
     # The second date has tiles in the windows it reaches, and none in the last column.
     assert sorted(set(second.geometry.bounds.minx)) == [0, 64, 128]
 

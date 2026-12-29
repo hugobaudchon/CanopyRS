@@ -65,12 +65,12 @@ def test_one_value_or_one_per_image():
         path=["a.tif", "b.tif"],
         modality=[Modality.RGB, Modality.THERMAL],
         timestamp="2024-06-13",
-        columns={Col.INSTANCE_ID: [7, 7]},
+        columns={Col.TILE_ID: [7, 7]},  # one tile, seen on two modalities
     )
     assert list(tiles.df[Col.PATH]) == ["a.tif", "b.tif"]
     assert list(tiles.df[Col.MODALITY]) == [Modality.RGB, Modality.THERMAL]
     assert list(tiles.df[Col.TIMESTAMP]) == ["2024-06-13"] * 2
-    assert list(tiles.df[Col.INSTANCE_ID]) == [7, 7]
+    assert list(tiles.df[Col.TILE_ID]) == [7, 7]
 
 
 def test_source_path_is_the_raster_an_image_was_cut_from():

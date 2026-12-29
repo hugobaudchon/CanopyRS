@@ -33,7 +33,7 @@ def _assigned():
     tiles = Tiles.build(
         georef=georefs,
         source_path="ortho.tif",
-        columns={Col.INSTANCE_ID: range(4)},  # tells which tile a copy came from
+        columns={"window": range(4)},  # tells which tile a copy came from
     )
     areas = {"train": box(0, 0, 150, 100), "valid": box(150, 0, 400, 100)}
     aois = load_aois(
@@ -51,8 +51,8 @@ def test_split_tiles():
     assert len(train) == 2 and len(valid) == 3
     assert folds["train"][1] is None  # no objects given
     # Each fold has its own copies of the tiles.
-    assert list(train.df[Col.INSTANCE_ID]) == [0, 1]
-    assert list(valid.df[Col.INSTANCE_ID]) == [1, 2, 3]
+    assert list(train.df["window"]) == [0, 1]
+    assert list(valid.df["window"]) == [1, 2, 3]
     assert set(train.df[Col.AOI]) == {"train"} and set(valid.df[Col.AOI]) == {"valid"}
     assert list(valid.get_disk_paths()) == ["ortho.tif"] * 3
     # The border tile's copies keep their cut.

@@ -10,7 +10,7 @@ class Col:
     """The names of the table columns."""
 
     # Ids: each table has one column that says which thing a row is (see also SOURCE_ID).
-    TILE_ID = "tile_id"
+    TILE_ID = "tile_id"  # shared by a tile's rows on several sources
     CROP_ID = "crop_id"  # also in objects: the crop cut around the object, once crops are made
     OBJECT_ID = "object_id"
 
@@ -20,7 +20,7 @@ class Col:
     # Dates and modalities.
     MODALITY = "modality"  # see Modality
     TIMESTAMP = "timestamp"  # the acquisition date
-    INSTANCE_ID = "instance_id"  # one thing seen at several dates or modalities
+    INSTANCE_ID = "instance_id"  # in objects: which tree an object is, from step to step
 
     # Images.
     PATH = "path"  # the image's own file; empty for a window of its source file

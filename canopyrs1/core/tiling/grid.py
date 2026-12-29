@@ -120,10 +120,10 @@ def _tiles_of_windows(
     pixel_sizes: list[float],
     main_source: int,
 ) -> Tiles:
-    """Return a tile per tile window and source covering it, window after window: the window
-    itself on the main source, the same ground on the others (see ``_same_ground_on_source``). Each
-    has the window's number as its ``instance_id``, its source's file as its ``source_path``, and
-    its source's id, modality, timestamp and bands."""
+    """Return the tiles of the tile windows, window after window. A tile has a row per source
+    covering its window: the window itself on the main source, the same ground on the others (see
+    ``_same_ground_on_source``). Each row has the window's number as its ``tile_id``, its source's
+    file as its ``source_path``, and its source's id, modality, timestamp and bands."""
     # the sources each tile window covers, window after window
     areas = [get_footprint(window) for window in tile_windows]
     pairs = list(zip(*get_overlaps(areas, footprints)))
@@ -137,7 +137,7 @@ def _tiles_of_windows(
         for w, s in pairs
     ]
 
-    # the tiles, with their source's file, modality, timestamp and bands
+    # the rows, with their source's file, id, modality, timestamp and bands
     tile_sources = [s for _, s in pairs]
     per_tile = sources.df.iloc[tile_sources]
     return Tiles.build(
@@ -148,7 +148,7 @@ def _tiles_of_windows(
         columns={
             Col.BANDS: per_tile[Col.BANDS].to_list(),
             Col.SOURCE_ID: per_tile[Col.SOURCE_ID].to_list(),
-            Col.INSTANCE_ID: [w for w, _ in pairs],
+            Col.TILE_ID: [w for w, _ in pairs],
         },
     )
 
@@ -164,17 +164,13 @@ def grid_tiles(
     cover_all_sources: bool = False,
 ) -> Tiles:
     """Cut the sources of one place into tiles and return them. Every source (each date or
-    modality of the place) is cut along the same lines on the ground, so their tiles are aligned
-    geographically. The tiles are only windows into the source files: no pixel is read here. If
-    there are no sources, the table returned is empty.
+    modality of the place) is cut along the same lines on the ground. A tile has one row per
+    source it overlaps, and these rows share its ``tile_id``. The rows are only windows into the
+    source files: no pixel is read here. If there are no sources, the table returned is empty.
 
     The tile windows start at the main source's top-left corner and go row after row; the last
-    row and column can reach past its edges. They cover the main source only, so every tile
-    window has a tile on it (see ``cover_all_sources`` to cover the other sources too). Each tile
-    window gives one tile on every source it overlaps, and these tiles share the same
-    ``instance_id``. Each tile has its source's file as its ``source_path``. On another source,
-    a tile shows the same ground at that source's own pixel size, and it is resampled to line up
-    with the main one when it is read.
+    row and column can reach past its edges. On another source, a row shows the same ground at
+    that source's own pixel size.
 
     - ``sources``: the rasters to tile.
     - ``tile_size``: the width and height of a tile on the main source, in pixels.
@@ -201,7 +197,7 @@ def grid_tiles(
     - ``main_source`` isn't a row of ``sources``;
     - ``scale_factor`` is given for several sources, or together with ``ground_resolution``;
     - ``ground_resolution`` is a list that doesn't have one value per source."""
-    # check the tile windows and the resolutions
+    # check the sizes and the resolutions
     step = int((1 - tile_overlap) * tile_size)
     if tile_size < 1 or tile_overlap < 0 or step < 1:
         raise ValueError(
@@ -221,8 +217,7 @@ def grid_tiles(
             f"{len(sources)} sources"
         )
 
-    # the pixel grid: the main source's pixels at the requested resolution. It sets the CRS, the
-    # pixel size and the starting corner the tile windows follow
+    # the pixel grid: the main source's pixels at the requested resolution
     main_resolution = ground_resolution[main_source] if several else ground_resolution
     with rasterio.open(sources.get_disk_paths()[main_source]) as src:
         pixel_grid = get_resampled_georef(
@@ -231,23 +226,18 @@ def grid_tiles(
             scale_factor=scale_factor,
         )
 
-    # every source's footprint, in the pixel grid's CRS. For the main source, it's the pixel
-    # grid's own extent, so that with a single source the tile windows cover exactly the pixel grid
+    # each source's footprint in the pixel grid's CRS
     source_footprints = _footprints_in_pixel_grid(sources, pixel_grid, main_source)
 
-    # the pixel size of each source's tiles: the requested ground_resolution (the same for every
-    # source if a single ground_resolution value is given, one per source otherwise), or else each
-    # source's original pixel size
+    # the pixel size of each source's rows: the requested resolution, or else the source's own
     source_pixel_sizes = _tile_pixel_sizes(sources, source_footprints, ground_resolution)
 
-    # the tile windows: over the main source only, or over every source if asked. In that second
-    # case, if another source reaches past the main one's top or left edge, tile windows are
-    # added there. When tiles overlap, the closest of these still cover a bit of the main source,
-    # so the main source gets a tile in them too
+    # the tile windows: over the main source only, or over every source if asked. With overlapping
+    # tiles, a window added above or left of the main source can still reach it
     area = source_footprints.union_all() if cover_all_sources else source_footprints[main_source]
     tile_windows = _tile_windows(pixel_grid, area, tile_size, step)
 
-    # a tile per tile window and source covering it
+    # a row per tile window and source covering it
     return _tiles_of_windows(
         tile_windows,
         sources,

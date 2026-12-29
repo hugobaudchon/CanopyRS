@@ -186,7 +186,8 @@ class Sources(Imagery):
 
 class Tiles(Imagery):
     """The images the models read: grid tiles of a source (windows, or files on disk), or images
-    read from a folder."""
+    read from a folder. A tile is a window on the ground: it has one row per source it is seen on
+    (a date, a modality), and these rows share its ``tile_id``."""
 
     id_column = Col.TILE_ID
 

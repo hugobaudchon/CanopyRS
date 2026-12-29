@@ -33,7 +33,7 @@ def _tiles():
         source_path="ortho.tif",
         timestamp=3,
         columns={
-            Col.INSTANCE_ID: range(4),  # tells which tile a copy came from
+            "window": range(4),  # tells which tile a copy came from
             Col.LAZY_CONDITIONS: [{"ignore_black_white_alpha_tiles_threshold": 0.8}] * 4,
         },
     )
@@ -49,7 +49,7 @@ def test_tiles_inside_an_aoi():
     tiles = _tiles()
     assigned = assign_to_aois(tiles, _aois(train=box(0, 0, 200, 200)))
     assert list(assigned.df[Col.AOI]) == ["train", "train"]
-    assert list(assigned.df[Col.INSTANCE_ID]) == [0, 1]
+    assert list(assigned.df["window"]) == [0, 1]
     # Wholly inside: their geometry is their whole footprint.
     for geometry, georef in zip(assigned.df.geometry, assigned.df[Col.GEOREF]):
         assert geometry.equals(get_footprint(georef))
@@ -60,7 +60,7 @@ def test_a_tile_across_two_aois_is_in_both_cut_to_each():
     assigned = assign_to_aois(
         _tiles(), _aois(train=box(0, 0, 150, 200), valid=box(150, 0, 400, 200))
     )
-    assert list(zip(assigned.df[Col.AOI], assigned.df[Col.INSTANCE_ID])) == [
+    assert list(zip(assigned.df[Col.AOI], assigned.df["window"])) == [
         ("train", 0),
         ("train", 1),
         ("valid", 1),
@@ -69,14 +69,33 @@ def test_a_tile_across_two_aois_is_in_both_cut_to_each():
     ]
     assert assigned.df.geometry[1].equals(box(100, 100, 150, 200))
     assert assigned.df.geometry[2].equals(box(150, 100, 200, 200))
+    # Each copy is a new tile.
+    assert list(assigned.df[Col.TILE_ID]) == [0, 1, 2, 3, 4]
     # Both copies keep the whole tile's georef: only their geometry is cut.
     assert assigned.df[Col.GEOREF][1] == assigned.df[Col.GEOREF][2]
+
+
+def test_the_rows_of_one_tile_in_the_same_aoi_share_their_new_id():
+    # Two tiles (x 0 to 100, and 100 to 200), each seen on two dates.
+    first = window_georef(RASTER, col_off=0, row_off=0, width=100, height=100)
+    second = window_georef(RASTER, col_off=100, row_off=0, width=100, height=100)
+    tiles = Tiles.build(
+        georef=[first, first, second, second],
+        source_path=["2024.tif", "2025.tif"] * 2,
+        timestamp=[2024, 2025] * 2,
+        columns={Col.TILE_ID: [0, 0, 1, 1]},
+    )
+    # The cut runs through the middle of the second tile.
+    assigned = assign_to_aois(tiles, _aois(train=box(0, 0, 150, 200), valid=box(150, 0, 400, 200)))
+    assert list(assigned.df[Col.AOI]) == ["train"] * 4 + ["valid"] * 2
+    assert list(assigned.df[Col.TILE_ID]) == [0, 0, 1, 1, 2, 2]
+    assert list(assigned.df[Col.TIMESTAMP]) == [2024, 2025] * 3
 
 
 def test_tiles_outside_every_aoi_or_only_touching_one_are_left_out():
     # The AOI touches the second tile's right edge only, and covers the third one.
     assigned = assign_to_aois(_tiles(), _aois(test=box(200, 0, 300, 200)))
-    assert list(assigned.df[Col.INSTANCE_ID]) == [2]
+    assert list(assigned.df["window"]) == [2]
 
 
 def test_copies_are_the_same_tiles():
@@ -125,7 +144,7 @@ def test_the_same_tiles_as_an_overlay():
     assigned = assign_to_aois(tiles, aois)
     footprints = gpd.GeoDataFrame({"tile": range(4)}, geometry=tiles.df.geometry, crs=UTM_18N)
     overlay = gpd.overlay(footprints, aois, how="intersection")
-    assert sorted(zip(assigned.df[Col.INSTANCE_ID], assigned.df[Col.AOI])) == sorted(
+    assert sorted(zip(assigned.df["window"], assigned.df[Col.AOI])) == sorted(
         zip(overlay["tile"], overlay["aoi"])
     )
 
@@ -143,7 +162,7 @@ def test_the_real_crop(real_raster):
     tiles = Tiles.build(
         georef=windows,
         source_path=str(real_raster),
-        columns={Col.INSTANCE_ID: range(4)},
+        columns={"window": range(4)},
     )
     minx, miny, maxx, maxy = sources.df.geometry[0].bounds
     aois = load_aois(
@@ -155,7 +174,7 @@ def test_the_real_crop(real_raster):
         tiles.df.crs,
     )
     assigned = assign_to_aois(tiles, aois)
-    assert sorted(assigned.df[Col.INSTANCE_ID]) == [0, 2]  # the two left windows
+    assert sorted(assigned.df["window"]) == [0, 2]  # the two left windows
     assert assigned.df.geometry.area.sum() == pytest.approx(
         sources.df.geometry[0].area / 2, rel=1e-3
     )
@@ -180,7 +199,7 @@ def _border_tile(cut):
     tiles = _tiles()
     right = box(0, 0, 400, 200).difference(cut)
     assigned = assign_to_aois(tiles, _aois(left=cut, right=right))
-    copies = assigned.df[Col.INSTANCE_ID] == 1
+    copies = assigned.df["window"] == 1
     names = list(assigned.df[Col.AOI][copies])
     masks = [m for m, keep in zip(_masks(assigned), copies) if keep]
     return names, masks
@@ -234,7 +253,7 @@ def test_an_aoi_covering_no_pixel_centre_of_a_tile():
     # A sliver of the tile, less than half a pixel wide: a copy with no usable pixel, which the
     # skip rule then drops when the tile is read.
     assigned = assign_to_aois(_tiles(), _aois(test=box(199.8, 0, 250, 200)))
-    assert list(assigned.df[Col.INSTANCE_ID]) == [1, 2]
+    assert list(assigned.df["window"]) == [1, 2]
     assert not _masks(assigned)[0].any()
 
 
@@ -253,12 +272,12 @@ def test_masks_of_tiles_in_another_crs_than_the_table():
     zone_19 = raster("EPSG:32619", 230000)
     tiles = Tiles.build(
         georef=[raster(UTM_18N, 700000), zone_19],
-        columns={Col.INSTANCE_ID: range(2)},
+        columns={"window": range(2)},
     )
     # An AOI covering the left half of the zone 19N tile, drawn in zone 19N.
     half = gpd.GeoDataFrame(geometry=[box(230000, 5040000, 230050, 5040100)], crs="EPSG:32619")
     assigned = assign_to_aois(tiles, load_aois({"left": half}, tiles.df.crs))
-    assert list(assigned.df[Col.INSTANCE_ID]) == [1]
+    assert list(assigned.df["window"]) == [1]
     mask = _masks(assigned)[0]
     # Back in its own CRS, the cut is on the edge between columns 49 and 50, up to rounding.
     assert mask[:, :49].all() and not mask[:, 51:].any()

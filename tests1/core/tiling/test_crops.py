@@ -257,17 +257,17 @@ def test_crops_of_objects_at_two_dates_keep_the_objects_order(rgb_raster, tmp_pa
     assert list(crops.df[Col.TIMESTAMP]) == [2025, 2024, 2024]
     assert list(crops.df[Col.SOURCE_ID]) == [1, 0, 0]
     assert list(crops.get_disk_paths()) == [str(later), str(rgb_raster), str(rgb_raster)]
-    # The crops of one crown share its instance_id.
-    assert list(crops.df[Col.INSTANCE_ID]) == [7, 9, 7]
+    # Each crop has its own id, whatever its crown.
+    assert list(crops.df[Col.CROP_ID]) == [0, 1, 2]
     # Each crown stays on the source of its date, with its crop.
     assert list(cropped_objects.df[Col.PARENT_IMAGE_ID]) == [1, 0, 0]
     assert list(cropped_objects.df[Col.CROP_ID]) == [0, 1, 2]
 
 
-def test_crops_get_their_object_s_number_without_an_instance_id(rgb_raster):
+def test_crops_are_numbered_in_the_objects_order(rgb_raster):
     objects = _on_source(rgb_raster, [box(90, 90, 110, 110), box(150, 150, 170, 170)])
     crops, _ = object_crops(objects, tile_size=64)
-    assert list(crops.df[Col.INSTANCE_ID]) == [0, 1]
+    assert list(crops.df[Col.CROP_ID]) == [0, 1]
 
 
 # =============================================================================
@@ -292,7 +292,9 @@ def test_objects_too_far_outside_their_file_are_left_out(rgb_raster):
     assert len(crops) == len(cropped_objects) == 2
     # The objects kept, the first and the third, point to their crops.
     assert list(cropped_objects.df[Col.CROP_ID]) == [0, 1]
-    assert list(crops.df[Col.INSTANCE_ID]) == [0, 2]
+    assert list(crops.df[Col.CROP_ID]) == [0, 1]
+    assert cropped_objects.df.geometry[0].equals(OUTSIDE[0])
+    assert cropped_objects.df.geometry[1].equals(OUTSIDE[2])
 
 
 def test_a_point_is_never_left_out(rgb_raster):
