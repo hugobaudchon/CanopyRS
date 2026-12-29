@@ -45,7 +45,7 @@ row is. Rows with the same id are the same thing on another date or modality.
 
 - **Links.** A table points to another by id only: an object has the `tile_id` of the tile it is on,
   and the `crop_id` of the crop cut around it, once crops are made. A function that needs the tiles
-  is given them: `object_crops(objects, tiles, ...)`.
+  is given them: `object_crops(objects, tiles, sources, ...)`.
 - **Ids are given once.** They are numbered from 0 when a table is made without them, and every later
   step copies them. They aren't row numbers: after a `select`, tile 5 can be the first row.
 - **Nothing is there twice.** Rows with the same id differ by their source, date or modality. Every
@@ -67,7 +67,7 @@ is no other rule on the order of the steps.
 | Detector | tiles | objects with `tile_id` |
 | Prompted segmenter | tiles, objects with `tile_id` | objects |
 | Aggregator | objects with `tile_id` | objects |
-| Cropper | tiles, objects with `tile_id` | crops, objects with `crop_id` |
+| Cropper | sources, tiles, objects with `tile_id` | crops, objects with `crop_id` |
 | Classifier | crops, objects with `crop_id` | objects |
 
 ## Words used in the code

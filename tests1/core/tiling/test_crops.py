@@ -188,7 +188,7 @@ def test_crops_of_objects_on_lazy_tiles(rgb_raster):
         tile_id=3,
         columns={Col.DETECTOR_SCORE: [0.9]},
     )
-    crops, cropped_objects = object_crops(detections, tiles, tile_size=32)
+    crops, cropped_objects = object_crops(detections, tiles, sources, tile_size=32)
     # The crop is around the object, in the source's pixels: 32 from column and row 132.
     assert _squares(crops) == [(132, 124, 32)]
     # It is read from the source, not from the tile, and has the source's id like its tile.
@@ -274,8 +274,8 @@ def test_crops_of_objects_at_two_dates_keep_the_objects_order(rgb_raster, tmp_pa
 
 
 def _on_two_dates(rgb_raster, tmp_path, **columns):
-    """Return (objects, tiles): the one tile of rgb_raster (2024, 1 m pixels) and of a raster of
-    2025 in 2 m pixels, with two objects on it."""
+    """Return (objects, tiles, sources): rgb_raster (2024, 1 m pixels) and a raster of 2025 in 2 m
+    pixels as the sources, their one tile, and two objects on it."""
     later = _raster(tmp_path / "later.tif", gsd=2.0)
     sources = Sources.from_paths([rgb_raster, later], timestamp=[2024, 2025])
     tiles = grid_tiles(sources, tile_size=256)
@@ -286,12 +286,12 @@ def _on_two_dates(rgb_raster, tmp_path, **columns):
         tile_id=0,
         columns=columns,
     )
-    return objects, tiles
+    return objects, tiles, sources
 
 
 def test_a_crop_has_a_row_per_source_of_its_tile(rgb_raster, tmp_path):
-    objects, tiles = _on_two_dates(rgb_raster, tmp_path)
-    crops, cropped_objects = object_crops(objects, tiles, tile_size=64)
+    objects, tiles, sources = _on_two_dates(rgb_raster, tmp_path)
+    crops, cropped_objects = object_crops(objects, tiles, sources, tile_size=64)
     assert list(crops.df[Col.CROP_ID]) == [0, 0, 1, 1]
     assert list(crops.df[Col.SOURCE_ID]) == [0, 1, 0, 1]
     assert list(crops.df[Col.TIMESTAMP]) == [2024, 2025, 2024, 2025]
@@ -307,8 +307,9 @@ def test_a_crop_has_a_row_per_source_of_its_tile(rgb_raster, tmp_path):
 
 
 def test_an_object_with_a_timestamp_is_cropped_at_its_date(rgb_raster, tmp_path):
-    objects, tiles = _on_two_dates(rgb_raster, tmp_path, **{Col.TIMESTAMP: [2025, None]})
-    crops, _ = object_crops(objects, tiles, tile_size=64)
+    dates = {Col.TIMESTAMP: [2025, None]}
+    objects, tiles, sources = _on_two_dates(rgb_raster, tmp_path, **dates)
+    crops, _ = object_crops(objects, tiles, sources, tile_size=64)
     # The second object, without one, is cropped at every date.
     assert list(crops.df[Col.CROP_ID]) == [0, 1, 1]
     assert list(crops.df[Col.TIMESTAMP]) == [2025, 2024, 2025]
@@ -317,39 +318,52 @@ def test_an_object_with_a_timestamp_is_cropped_at_its_date(rgb_raster, tmp_path)
 
 
 def test_a_timestamp_the_tile_doesn_t_have(rgb_raster, tmp_path):
-    objects, tiles = _on_two_dates(rgb_raster, tmp_path, **{Col.TIMESTAMP: [2025, 1999]})
+    dates = {Col.TIMESTAMP: [2025, 1999]}
+    objects, tiles, sources = _on_two_dates(rgb_raster, tmp_path, **dates)
     with pytest.raises(ValueError, match="a timestamp that none of their tile's rows has"):
-        object_crops(objects, tiles, tile_size=64)
+        object_crops(objects, tiles, sources, tile_size=64)
 
 
 def test_another_main_source(rgb_raster, tmp_path):
-    objects, tiles = _on_two_dates(rgb_raster, tmp_path)
-    crops, _ = object_crops(objects, tiles, tile_size=32, main_source=1)
+    objects, tiles, sources = _on_two_dates(rgb_raster, tmp_path)
+    crops, _ = object_crops(objects, tiles, sources, tile_size=32, main_source=1)
     # 32 pixels of 2 m are 64 of 1 m.
     assert [g["width"] for g in crops.df[Col.GEOREF]] == [64, 32, 64, 32]
-    with pytest.raises(ValueError, match="main_source 2 isn't a source of the tiles"):
-        object_crops(objects, tiles, tile_size=32, main_source=2)
+    with pytest.raises(ValueError, match="main_source 2 isn't one of the 2 sources"):
+        object_crops(objects, tiles, sources, tile_size=32, main_source=2)
 
 
-def test_a_main_source_is_a_source_id(rgb_raster, tmp_path):
-    # With the tile's 2025 row alone, the only source is source 1.
-    objects, tiles = _on_two_dates(rgb_raster, tmp_path)
-    tiles = tiles.select([1])
-    crops, _ = object_crops(objects, tiles, tile_size=32, main_source=1)
+def test_a_tile_that_isn_t_on_the_main_source(rgb_raster, tmp_path):
+    objects, tiles, sources = _on_two_dates(rgb_raster, tmp_path)
+    tiles = tiles.select([1])  # its 2025 row alone
+    crops, _ = object_crops(objects, tiles, sources, tile_size=64)
     assert list(crops.df[Col.SOURCE_ID]) == [1, 1]
-    with pytest.raises(ValueError, match="main_source 0 isn't a source of the tiles"):
-        object_crops(objects, tiles, tile_size=32)
+    # 64 pixels of the main source are 32 of the 2025 one.
+    assert [g["width"] for g in crops.df[Col.GEOREF]] == [32, 32]
+
+
+def test_sources_are_found_by_their_id(rgb_raster, tmp_path):
+    # Source 1 is the first row of these sources.
+    objects, tiles, sources = _on_two_dates(rgb_raster, tmp_path)
+    crops, _ = object_crops(objects, tiles, sources.select([1, 0]), tile_size=32)
+    assert list(crops.df[Col.SOURCE_ID]) == [0, 1, 0, 1]
+    later = str(tmp_path / "later.tif")
+    assert list(crops.df[Col.SOURCE_PATH]) == [str(rgb_raster), later] * 2
+    assert [g["width"] for g in crops.df[Col.GEOREF]] == [64, 32, 64, 32]
+
+
+def test_sources_that_aren_t_those_of_the_tiles(rgb_raster, tmp_path):
+    objects, tiles, sources = _on_two_dates(rgb_raster, tmp_path)
+    with pytest.raises(ValueError, match="needs a source_id that is in the Sources"):
+        object_crops(objects, tiles, sources.select([0]), tile_size=64)
+    with pytest.raises(ValueError, match="need the sources they were cut from"):
+        object_crops(objects, tiles, tile_size=64)
 
 
 def test_several_rows_without_a_source_id(rgb_raster):
-    tiles = Tiles.from_paths(rgb_raster).select([0, 0], columns={Col.TIMESTAMP: [0, 1]})
-    objects = Objects.build(
-        geometry=[BOX],
-        geom_kind=GeomKind.BOX,
-        crs="EPSG:32618",
-        tile_id=0,
-    )
-    with pytest.raises(ValueError, match="need a source_id"):
+    objects, tiles = _on_source(rgb_raster, [BOX])
+    tiles = tiles.select([0, 0], columns={Col.TIMESTAMP: [0, 1]})
+    with pytest.raises(ValueError, match="need the sources they were cut from"):
         object_crops(objects, tiles, tile_size=64)
 
 
