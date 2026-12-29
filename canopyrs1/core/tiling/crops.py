@@ -85,8 +85,8 @@ def object_crops(
     Each crop is centred on its object (on its largest part, if it has several). It is cut from
     the raster its object's image was cut from (that image's ``source_path``), or from the
     image's own file if it has no such raster, so a crop can reach past the edges of a tile. It
-    has its image's modality, timestamp and bands, and its object's ``instance_id``, or the
-    object's number if the objects have no ``instance_id``.
+    has its image's modality, timestamp, bands and ``source_id`` (if the image has one), and its
+    object's ``instance_id``, or the object's number if the objects have no ``instance_id``.
 
     The returned objects are the same ones, with their geometry as it was, still on the image
     they were found on. Each has its crop in ``crop_id``, and points to the object it came from.
@@ -181,15 +181,15 @@ def object_crops(
         instance_ids = objects.df[Col.INSTANCE_ID].to_numpy()[kept_ids]
     else:
         instance_ids = kept_ids
+    columns = {Col.BANDS: kept_images[Col.BANDS].to_list(), Col.INSTANCE_ID: instance_ids}
+    if Col.SOURCE_ID in kept_images.columns:  # images read from a folder have no source
+        columns[Col.SOURCE_ID] = kept_images[Col.SOURCE_ID].to_list()
     crops = Crops.build(
         georef=[georefs[object_id] for object_id in kept_ids],
         source_path=paths[kept_ids],
         modality=kept_images[Col.MODALITY].to_list(),
         timestamp=kept_images[Col.TIMESTAMP].to_list(),
-        columns={
-            Col.BANDS: kept_images[Col.BANDS].to_list(),
-            Col.INSTANCE_ID: instance_ids,
-        },
+        columns=columns,
     )
 
     # the same objects, each with its crop

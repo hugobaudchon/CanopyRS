@@ -130,6 +130,7 @@ def test_two_dates_share_the_grid(rgb_raster, tmp_path):
     assert list(tiles.df[Col.INSTANCE_ID]) == [0, 0, 1, 1, 2, 2, 3, 3]
     assert list(tiles.df[Col.TIMESTAMP]) == [0, 1] * 4
     assert list(tiles.df[Col.SOURCE_PATH]) == [str(rgb_raster), str(later)] * 4
+    assert list(tiles.df[Col.SOURCE_ID]) == [0, 1] * 4
     # At the same resolution, both dates' tiles are the same window.
     first, second = _tiles_of(tiles, sources, 0), _tiles_of(tiles, sources, 1)
     for a, b in zip(first[Col.GEOREF], second[Col.GEOREF]):
@@ -290,6 +291,7 @@ def test_the_main_source_s_tiles_are_the_windows_and_come_first(rgb_raster, tmp_
     tiles = grid_tiles(sources, tile_size=128)
     # Each window's tiles together, in the sources' order.
     assert list(tiles.df[Col.SOURCE_PATH]) == list(sources.df[Col.PATH]) * 4
+    assert list(tiles.df[Col.SOURCE_ID]) == [0, 1, 2] * 4
     alone = grid_tiles(Sources.from_paths(rgb_raster), tile_size=128)
     assert list(_tiles_of(tiles, sources, 0)[Col.GEOREF]) == list(alone.df[Col.GEOREF])
 

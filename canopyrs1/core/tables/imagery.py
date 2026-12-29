@@ -156,13 +156,20 @@ class Imagery(Table):
 
 class Sources(Imagery):
     """Whole input rasters of one place, such as orthomosaics: several dates or modalities of it,
-    each with its own timestamp or modality. They are to be tiled together (see ``grid_tiles``)."""
+    each with its own timestamp or modality. They are to be tiled together (see ``grid_tiles``).
+
+    Each source has a ``source_id``, which the tiles and crops cut from it carry too.
+    """
 
     def __init__(self, df: gpd.GeoDataFrame):
-        """Wrap ``df`` (see ``Imagery``). Raises a ValueError if two sources have the same
-        timestamp and modality, or if a source doesn't overlap the first: other places are tiled
-        separately."""
+        """Wrap ``df`` (see ``Imagery``), numbering the sources in ``source_id`` if they don't
+        have one yet. Raises a ValueError if two sources have the same timestamp and modality, or
+        if a source doesn't overlap the first: other places are tiled separately."""
         super().__init__(df)
+
+        # sources are numbered once, when they are created
+        if Col.SOURCE_ID not in df.columns:
+            df[Col.SOURCE_ID] = range(len(df))
 
         # each source a different date or modality
         pairs = list(zip(df[Col.TIMESTAMP], df[Col.MODALITY]))

@@ -123,7 +123,7 @@ def _tiles_of_windows(
     """Return a tile per tile window and source covering it, window after window: the window
     itself on the main source, the same ground on the others (see ``_same_ground_on_source``). Each
     has the window's number as its ``instance_id``, its source's file as its ``source_path``, and
-    its source's modality, timestamp and bands."""
+    its source's id, modality, timestamp and bands."""
     # the sources each tile window covers, window after window
     areas = [get_footprint(window) for window in tile_windows]
     pairs = list(zip(*get_overlaps(areas, footprints)))
@@ -147,6 +147,7 @@ def _tiles_of_windows(
         timestamp=per_tile[Col.TIMESTAMP].to_list(),
         columns={
             Col.BANDS: per_tile[Col.BANDS].to_list(),
+            Col.SOURCE_ID: per_tile[Col.SOURCE_ID].to_list(),
             Col.INSTANCE_ID: [w for w, _ in pairs],
         },
     )

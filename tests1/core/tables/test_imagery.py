@@ -420,6 +420,25 @@ def test_sources_of_one_place():
     assert len(sources) == 3
 
 
+def test_sources_are_numbered_once():
+    sources = Sources.build(
+        georef=[RASTER] * 3,
+        path=["2023.tif", "2024.tif", "2024_chm.tif"],
+        modality=[Modality.RGB, Modality.RGB, "chm"],
+        timestamp=[0, 1, 1],
+    )
+    assert list(sources.df[Col.SOURCE_ID]) == [0, 1, 2]
+    # A source keeps its id when some are selected.
+    assert list(sources.select([2, 0]).df[Col.SOURCE_ID]) == [2, 0]
+    # Ids given are kept.
+    given = Sources.build(georef=[RASTER], path="ortho.tif", columns={Col.SOURCE_ID: [5]})
+    assert list(given.df[Col.SOURCE_ID]) == [5]
+
+
+def test_only_sources_are_given_a_source_id():
+    assert Col.SOURCE_ID not in _tiles().df.columns
+
+
 def test_sources_with_the_same_date_and_modality():
     with pytest.raises(ValueError, match="two of them have the same timestamp and modality"):
         Sources.build(georef=[RASTER] * 2, path=["a.tif", "b.tif"])

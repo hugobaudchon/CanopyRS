@@ -25,6 +25,7 @@ class Col:
     # Images.
     PATH = "path"  # the image's own file; empty for a window of its source file
     SOURCE_PATH = "source_path"  # the raster the image was cut from, if any
+    SOURCE_ID = "source_id"  # a source's id, also on the tiles and crops cut from it
     GEOREF = "georef"  # the image's georef (see core/geometry/georef.py)
     BANDS = "bands"  # the band numbers to read, starting at 1 (see RGB_BANDS)
     LAZY_CONDITIONS = "lazy_conditions"  # when to skip a window, once read (see should_skip)
