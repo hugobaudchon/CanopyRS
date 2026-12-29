@@ -9,13 +9,13 @@ files saved before the change.
 class Col:
     """The names of the table columns."""
 
-    # Ids: each table has one column that identifies its rows.
-    IMAGE_ID = "image_id"
+    # Ids: each table has one column that says which thing a row is (see also SOURCE_ID).
+    TILE_ID = "tile_id"
+    CROP_ID = "crop_id"  # also in objects: the crop cut around the object, once crops are made
     OBJECT_ID = "object_id"
 
-    # Links to rows of other tables: an object's image, its crop.
+    # Links to rows of other tables.
     PARENT_IMAGE_ID = "parent_image_id"  # in objects: the image the object was found on
-    CROP_ID = "crop_id"  # in objects: the crop cut around the object, once crops are made
 
     # Dates and modalities.
     MODALITY = "modality"  # see Modality

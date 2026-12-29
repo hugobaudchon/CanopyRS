@@ -128,7 +128,7 @@ def test_the_schema_of_images():
     _, tiles, _, _, _, _ = _pipeline_tables()
     assert tiles.schema().has_crs is True
     assert tiles.schema().on is None
-    assert {Col.IMAGE_ID, Col.GEOREF, Col.GEOMETRY} <= tiles.schema().columns
+    assert {Col.TILE_ID, Col.GEOREF, Col.GEOMETRY} <= tiles.schema().columns
 
 
 def test_columns_without_values_are_not_offered():

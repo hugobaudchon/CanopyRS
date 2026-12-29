@@ -14,7 +14,7 @@ from canopyrs1.core.tables.table import Table
 class Images(Table):
     """A stand-in for the imagery tables."""
 
-    id_column = Col.IMAGE_ID
+    id_column = Col.TILE_ID
 
 
 def _images(n=2):

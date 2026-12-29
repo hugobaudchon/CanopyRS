@@ -4,13 +4,13 @@ from canopyrs1.core.constants import Col, GeomKind, Modality, RGB_BANDS
 
 
 def _names(cls):
-    """Return the public attributes of ``cls`` as a dict, e.g. {"IMAGE_ID": "image_id", ...}."""
+    """Return the public attributes of ``cls`` as a dict, e.g. {"TILE_ID": "tile_id", ...}."""
     return {name: value for name, value in vars(cls).items() if name.isupper()}
 
 
 def test_column_names():
     assert _names(Col) == {
-        "IMAGE_ID": "image_id",
+        "TILE_ID": "tile_id",
         "OBJECT_ID": "object_id",
         "PARENT_IMAGE_ID": "parent_image_id",
         "CROP_ID": "crop_id",

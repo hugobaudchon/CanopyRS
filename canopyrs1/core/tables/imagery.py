@@ -33,11 +33,10 @@ class Imagery(Table):
     has only a ``path``. An image's pixels are read from its ``path``, or else from its
     ``source_path``, at its georef (see ``get_disk_paths``).
 
-    Sources, Tiles and Crops share this class: they differ only by their role, which the pipeline
-    steps use to say what they need.
+    Sources, Tiles and Crops share this class: they differ by their role, which the pipeline
+    steps use to say what they need, and by their id column (``source_id``, ``tile_id``,
+    ``crop_id``).
     """
-
-    id_column = Col.IMAGE_ID
 
     @classmethod
     def build(
@@ -137,15 +136,15 @@ class Imagery(Table):
 
     def select(
         self,
-        image_ids: Sequence[int],
+        rows: Sequence[int],
         columns: dict[str, object] | None = None,
     ) -> "Imagery":
-        """Return a table of the same type holding the images ``image_ids`` of this one, in the
-        order asked. They are the same images: each keeps its file, its source file and its other
-        columns. ``columns`` sets other columns, by Col name, as in ``build``:
-        ``{Col.AOI: names}``. Raises a ValueError if an id isn't an image of this table."""
-        rows = self._select_rows(image_ids, columns)
-        return type(self)(rows)
+        """Return a table of the same type holding the images at the row positions ``rows`` of
+        this one, in the order asked. They are the same images: each keeps its id, its file, its
+        source file and its other columns. ``columns`` sets other columns, by Col name, as in
+        ``build``: ``{Col.AOI: names}``. Raises a ValueError if a position is outside this
+        table."""
+        return type(self)(self._select_rows(rows, columns))
 
     def get_disk_paths(self) -> pd.Series:
         """Return, for each image, the path of the file its pixels are read from: its own file if
@@ -161,15 +160,13 @@ class Sources(Imagery):
     Each source has a ``source_id``, which the tiles and crops cut from it carry too.
     """
 
-    def __init__(self, df: gpd.GeoDataFrame):
-        """Wrap ``df`` (see ``Imagery``), numbering the sources in ``source_id`` if they don't
-        have one yet. Raises a ValueError if two sources have the same timestamp and modality, or
-        if a source doesn't overlap the first: other places are tiled separately."""
-        super().__init__(df)
+    id_column = Col.SOURCE_ID
 
-        # sources are numbered once, when they are created
-        if Col.SOURCE_ID not in df.columns:
-            df[Col.SOURCE_ID] = range(len(df))
+    def __init__(self, df: gpd.GeoDataFrame):
+        """Wrap ``df`` (see ``Imagery``). Raises a ValueError if two sources have the same
+        timestamp and modality, or if a source doesn't overlap the first: other places are tiled
+        separately."""
+        super().__init__(df)
 
         # each source a different date or modality
         pairs = list(zip(df[Col.TIMESTAMP], df[Col.MODALITY]))
@@ -191,6 +188,10 @@ class Tiles(Imagery):
     """The images the models read: grid tiles of a source (windows, or files on disk), or images
     read from a folder."""
 
+    id_column = Col.TILE_ID
+
 
 class Crops(Imagery):
     """One image per object, cut around it: what the classifier reads."""
+
+    id_column = Col.CROP_ID

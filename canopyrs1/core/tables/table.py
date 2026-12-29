@@ -1,4 +1,4 @@
-"""The base of every table: a (Geo)DataFrame with numbered rows and links to parent tables."""
+"""The base of every table: a (Geo)DataFrame with an id column and links to parent tables."""
 
 from collections.abc import Sequence
 
@@ -8,22 +8,24 @@ from canopyrs1.core.tables.contracts import Schema
 
 
 class Table:
-    """A (Geo)DataFrame whose rows are numbered 0 to n - 1 in ``id_column``.
+    """A (Geo)DataFrame whose ``id_column`` says which thing each row is. The ids are given once: a
+    table built without them numbers its rows from 0, and the tables made from it keep them.
 
     A table can be linked to parent tables, the tables its rows came from. Each subclass sets its
     parents in its ``__init__``, as plain attributes, and checks their ids with
     ``_check_parent_ids``.
 
     A table's rows are never removed or reordered: a step that keeps some rows makes a new table
-    (see each table's ``select``). So a row's id is always its position, and a parent id is the
-    parent row's position in the parent table.
+    (see each table's ``select``). A parent id is the parent row's position in the parent table.
     """
 
     id_column = None
 
     def __init__(self, df: pd.DataFrame):
-        """Wrap ``df``, numbering its rows in ``id_column``."""
-        df[self.id_column] = range(len(df))
+        """Wrap ``df``, numbering its rows from 0 in ``id_column`` if it doesn't have that column
+        yet."""
+        if self.id_column not in df.columns:
+            df[self.id_column] = range(len(df))
         self.df = df
 
     def _check_parent_ids(self, column: str, parent: "Table | None") -> None:

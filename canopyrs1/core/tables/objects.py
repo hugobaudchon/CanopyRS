@@ -39,6 +39,7 @@ class Objects(Table):
         (``build`` writes them), and the ``crop_id`` column if ``crops`` is given. Raises a
         ValueError if a kind isn't one of GeomKind's, or if an image id or a crop id is outside
         its table."""
+        df[Col.OBJECT_ID] = range(len(df))  # an object's id is its row number
         super().__init__(df)
         self.parent_imagery = parent_imagery
         self.crops = crops
@@ -129,7 +130,7 @@ class Objects(Table):
         """Return an objects table with one box per image of ``imagery``, covering the whole image,
         in its pixel coordinates. A folder of crops becomes the objects the classifier reads them
         for, one per crop: each crop is then also its object's crop (``crop_id``)."""
-        image_ids = imagery.df[Col.IMAGE_ID].to_numpy()
+        image_ids = list(range(len(imagery)))  # each image's row position
         is_crops = isinstance(imagery, Crops)
         return cls.build(
             geometry=[get_pixel_footprint(georef) for georef in imagery.df[Col.GEOREF]],

@@ -25,11 +25,11 @@ def _parents(n=3):
     return Parents(pd.DataFrame({"name": [f"p{i}" for i in range(n)]}))
 
 
-def test_ids_are_row_numbers():
+def test_rows_without_ids_are_numbered():
     assert list(_parents().df["parent_id"]) == [0, 1, 2]
-    # Ids already in the frame are replaced: a row's id is its position.
-    renumbered = Parents(pd.DataFrame({"parent_id": [10, 7], "name": ["a", "b"]}))
-    assert list(renumbered.df["parent_id"]) == [0, 1]
+    # Ids already in the frame are kept: they are given once.
+    kept = Parents(pd.DataFrame({"parent_id": [10, 7], "name": ["a", "b"]}))
+    assert list(kept.df["parent_id"]) == [10, 7]
 
 
 def test_without_a_parent_its_ids_are_not_checked():

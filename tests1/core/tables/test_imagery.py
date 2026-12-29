@@ -45,7 +45,7 @@ def _tiles():
 def test_a_source():
     sources = _sources()
     row = sources.df.iloc[0]
-    assert row[Col.IMAGE_ID] == 0 and row[Col.PATH] == "ortho.tif"
+    assert row[Col.SOURCE_ID] == 0 and row[Col.PATH] == "ortho.tif"
     assert row[Col.GEOREF] == RASTER
     assert row[Col.BANDS] == RGB_BANDS
     assert row[Col.MODALITY] == Modality.RGB
@@ -54,7 +54,7 @@ def test_a_source():
 
 def test_tiles_are_windows_of_their_source():
     tiles = _tiles()
-    assert list(tiles.df[Col.IMAGE_ID]) == [0, 1, 2, 3]
+    assert list(tiles.df[Col.TILE_ID]) == [0, 1, 2, 3]
     assert tiles.df[Col.PATH].isna().all()
     assert list(tiles.df[Col.SOURCE_PATH]) == ["ortho.tif"] * 4
 
@@ -101,7 +101,7 @@ def test_bands():
 def test_build_nothing():
     empty = Tiles.build(georef=[])
     assert len(empty) == 0
-    assert {Col.IMAGE_ID, Col.GEOREF, Col.PATH, Col.SOURCE_PATH} <= set(empty.df.columns)
+    assert {Col.TILE_ID, Col.GEOREF, Col.PATH, Col.SOURCE_PATH} <= set(empty.df.columns)
 
 
 def test_the_roles_are_separate_types_sharing_imagery():
@@ -345,7 +345,7 @@ def test_select_images():
     tiles = _tiles()
     kept = tiles.select([3, 1])
     assert type(kept) is Tiles and len(kept) == 2
-    assert list(kept.df[Col.IMAGE_ID]) == [0, 1]
+    assert list(kept.df[Col.TILE_ID]) == [3, 1]  # each keeps its id
     # The same tiles, in the order asked: still windows of their source.
     assert list(kept.df[Col.GEOREF]) == [tiles.df[Col.GEOREF][3], tiles.df[Col.GEOREF][1]]
     assert kept.df[Col.PATH].isna().all()
@@ -368,7 +368,7 @@ def test_selected_images_keep_their_file_and_their_source_file():
 def test_select_the_same_image_twice():
     tiles = _tiles()
     kept = tiles.select([2, 2])
-    assert list(kept.df[Col.IMAGE_ID]) == [0, 1]
+    assert list(kept.df[Col.TILE_ID]) == [2, 2]
     assert list(kept.df[Col.GEOREF]) == [tiles.df[Col.GEOREF][2]] * 2
 
 

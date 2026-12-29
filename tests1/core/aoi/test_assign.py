@@ -84,7 +84,7 @@ def test_copies_are_the_same_tiles():
     assigned = assign_to_aois(tiles, _aois(train=box(0, 0, 400, 200)))
     assert type(assigned) is Tiles
     assert list(assigned.df[Col.GEOREF]) == list(tiles.df[Col.GEOREF])
-    assert list(assigned.df[Col.IMAGE_ID]) == [0, 1, 2, 3]
+    assert list(assigned.df[Col.TILE_ID]) == [0, 1, 2, 3]
     assert assigned.df[Col.PATH].isna().all()
     assert list(assigned.get_disk_paths()) == ["ortho.tif"] * 4
     # What the tiles had is kept.
