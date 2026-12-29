@@ -8,7 +8,7 @@ from shapely.geometry import MultiPolygon, Point, box
 
 from canopyrs1.core.constants import Col, GeomKind
 from canopyrs1.core.io.gpkg import write_gpkg
-from canopyrs1.core.tables.imagery import Sources
+from canopyrs1.core.tables.imagery import Tiles
 from canopyrs1.core.tables.objects import Objects
 
 
@@ -98,12 +98,12 @@ def test_no_objects(tmp_path):
 
 def test_the_real_crop_s_objects(real_raster, tmp_path):
     # Objects over the real crop, in its CRS, keep their coordinates to the millimetre.
-    sources = Sources.from_paths(real_raster)
-    objects = Objects.from_imagery(sources)
+    tiles = Tiles.from_paths(real_raster)
+    objects = Objects.from_imagery(tiles)
     footprint = objects.get_geometry_in_tile_coords()
-    gdf = gpd.GeoDataFrame({"k": [1]}, geometry=footprint.to_list(), crs=sources.df.crs)
+    gdf = gpd.GeoDataFrame({"k": [1]}, geometry=footprint.to_list(), crs=tiles.df.crs)
     back = gpd.read_file(write_gpkg(gdf, tmp_path / "real.gpkg"))
-    assert back.crs == sources.df.crs
+    assert back.crs == tiles.df.crs
     assert back.geometry[0].hausdorff_distance(footprint[0]) < 1e-3
 
 

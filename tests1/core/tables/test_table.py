@@ -57,6 +57,13 @@ def test_a_parent_id_outside_the_parent_table(parent_ids):
         Children(pd.DataFrame({"parent_id": parent_ids}), parent_rows=_parents())
 
 
+def test_a_parent_id_is_an_id_not_a_row_number():
+    parents = Parents(pd.DataFrame({"parent_id": [10, 7]}))
+    Children(pd.DataFrame({"parent_id": [7, 10, 7]}), parent_rows=parents)
+    with pytest.raises(ValueError, match="Children.parent_id has ids outside its parent Parents"):
+        Children(pd.DataFrame({"parent_id": [0]}), parent_rows=parents)
+
+
 def test_has_column():
     children = Children(pd.DataFrame({"score": [0.5, None], "empty": [None, None]}))
     assert children.has_column("score")

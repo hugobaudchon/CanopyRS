@@ -125,18 +125,16 @@ def object_crops(
             f"{pixel_buffer}"
         )
 
-    # each object's geometry in its image's CRS, and the image it is on
+    # each object's geometry in its image's CRS, and the image it is on: its tile's first row
     geometry = objects.get_geometry_in_tile_coords().to_numpy()
     if shapely.is_empty(geometry).any():
         raise ValueError("Some objects have an empty geometry: no crop can be centred on them")
-    imagery = objects.tiles
-    image_ids = objects.df[Col.TILE_ID].to_numpy().astype(int)
-    images = imagery.df.iloc[image_ids]
+    tiles = objects.tiles.df.drop_duplicates(Col.TILE_ID).set_index(Col.TILE_ID)
+    images = tiles.loc[objects.df[Col.TILE_ID]].reset_index()
 
     # the file each object's crop is cut from: the raster its image was cut from, or else the
     # image's own file
-    cut_from = imagery.df[Col.SOURCE_PATH].fillna(imagery.df[Col.PATH])
-    paths = cut_from.iloc[image_ids].to_numpy()
+    paths = images[Col.SOURCE_PATH].fillna(images[Col.PATH]).to_numpy()
     if pd.isna(paths).any():
         raise ValueError("Some objects are on images with neither a file nor a source file")
 

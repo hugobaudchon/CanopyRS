@@ -21,13 +21,13 @@ BOX = box(90, 90, 111, 111)
 
 
 def _on_source(raster, geometries, kind=GeomKind.BOX, **columns):
-    """Return objects in CRS coordinates, found on ``raster`` as a source."""
+    """Return objects in CRS coordinates, on ``raster`` as one tile."""
     return Objects.build(
         geometry=geometries,
         geom_kind=kind,
         crs="EPSG:32618",
         tile_id=0,
-        tiles=Sources.from_paths(raster),
+        tiles=Tiles.from_paths(raster),
         columns=columns,
     )
 
@@ -115,14 +115,14 @@ def test_a_scale_factor(rgb_raster):
 
 def test_objects_in_lat_lon_on_a_source_in_lat_lon(unprojected_raster):
     # The raster's top-left corner is at 73.6 W, 45.5 N, with pixels of 1e-5 degrees.
-    sources = Sources.from_paths(unprojected_raster)
+    tiles = Tiles.from_paths(unprojected_raster)
     lon, lat = -73.6 + 100.5e-5, 45.5 - 100.5e-5  # column 100.5, row 100.5
     objects = Objects.build(
         geometry=[box(lon - 1e-4, lat - 1e-4, lon + 1e-4, lat + 1e-4)],
         geom_kind=GeomKind.BOX,
         crs="EPSG:4326",
         tile_id=0,
-        tiles=sources,
+        tiles=tiles,
     )
     crops, _ = object_crops(objects, tile_size=64)
     georef = crops.df[Col.GEOREF][0]
@@ -243,23 +243,22 @@ def test_crops_of_objects_at_two_dates_keep_the_objects_order(rgb_raster, tmp_pa
         transform=from_origin(0, 256, 1, 1),
     ) as dst:
         dst.write(np.ones((3, 256, 256), dtype=np.uint8))
-    sources = Sources.from_paths([rgb_raster, later], timestamp=[2024, 2025])
+    tiles = Tiles.from_paths([rgb_raster, later], timestamp=[2024, 2025])
     crowns = Objects.build(
         geometry=[box(90, 90, 110, 110), box(150, 150, 170, 170), box(92, 92, 112, 112)],
         geom_kind=GeomKind.BOX,
         crs="EPSG:32618",
         tile_id=[1, 0, 0],
-        tiles=sources,
+        tiles=tiles,
         columns={Col.INSTANCE_ID: [7, 9, 7]},  # the first and last are the same crown
     )
     crops, cropped_objects = object_crops(crowns, tile_size=64)
     assert list(crops.df[Col.SOURCE_PATH]) == [str(later), str(rgb_raster), str(rgb_raster)]
     assert list(crops.df[Col.TIMESTAMP]) == [2025, 2024, 2024]
-    assert list(crops.df[Col.SOURCE_ID]) == [1, 0, 0]
     assert list(crops.get_disk_paths()) == [str(later), str(rgb_raster), str(rgb_raster)]
     # Each crop has its own id, whatever its crown.
     assert list(crops.df[Col.CROP_ID]) == [0, 1, 2]
-    # Each crown stays on the source of its date, with its crop.
+    # Each crown stays on the tile of its date, with its crop.
     assert list(cropped_objects.df[Col.TILE_ID]) == [1, 0, 0]
     assert list(cropped_objects.df[Col.CROP_ID]) == [0, 1, 2]
 

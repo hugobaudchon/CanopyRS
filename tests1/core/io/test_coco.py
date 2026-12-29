@@ -12,7 +12,7 @@ from canopyrs1.core.geometry.coco_segmentation import decode_segmentation
 from canopyrs1.core.geometry.georef import make_georef
 from canopyrs1.core.geometry.masks import polygon_to_mask
 from canopyrs1.core.io.coco import encode_annotation, read_coco, write_coco
-from canopyrs1.core.tables.imagery import Sources, Tiles
+from canopyrs1.core.tables.imagery import Tiles
 from canopyrs1.core.tables.objects import Objects
 
 # =============================================================================
@@ -310,11 +310,25 @@ def test_several_categories_without_a_column(tiles_dir, tmp_path):
         write_coco(_objects_on_tiles(tiles_dir), tmp_path / "c.json", categories=TREES)
 
 
+def test_an_annotation_is_on_the_image_of_its_tile_id(tiles_dir, tmp_path):
+    tiles = Tiles.from_image_dir(tiles_dir).select([1, 0])  # tile 1 is the first image
+    objects = Objects.from_imagery(tiles).select([0])  # the box on tile 1
+    coco = _read(write_coco(objects, tmp_path / "coco.json"))
+    assert [image["file_name"] for image in coco["images"]] == ["tile_1.tif", "tile_0.tif"]
+    assert coco["annotations"][0]["image_id"] == 1
+
+
+def test_a_tile_with_several_rows(tiles_dir, tmp_path):
+    tiles = Tiles.from_image_dir(tiles_dir).select([0, 0])  # tile 0 twice
+    with pytest.raises(ValueError, match="one image per tile"):
+        write_coco(Objects.from_imagery(tiles), tmp_path / "coco.json")
+
+
 def test_the_real_crop(real_raster, tmp_path):
     # One box covering the whole crop, in the crop's own file.
-    sources = Sources.from_paths(real_raster)
-    coco = _read(write_coco(Objects.from_imagery(sources), tmp_path / "coco.json"))
-    georef = sources.df[Col.GEOREF][0]
+    tiles = Tiles.from_paths(real_raster)
+    coco = _read(write_coco(Objects.from_imagery(tiles), tmp_path / "coco.json"))
+    georef = tiles.df[Col.GEOREF][0]
     assert coco["images"][0]["file_name"] == real_raster.name
     assert coco["annotations"][0]["bbox"] == [0, 0, georef["width"], georef["height"]]
 

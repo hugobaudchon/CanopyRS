@@ -23,19 +23,13 @@ def split_by_aoi(
     folds = {}
     for name in pd.unique(names):
         # the AOI's tiles
-        tile_ids = np.flatnonzero(names == name)
-        fold_tiles = tiles.select(tile_ids)
+        fold_tiles = tiles.select(np.flatnonzero(names == name))
         if objects is None:
             folds[name] = (fold_tiles, None)
             continue
 
-        # the AOI's objects, moved onto the AOI's tiles
-        image_ids = objects.df[Col.TILE_ID].to_numpy()
-        object_ids = np.flatnonzero(np.isin(image_ids, tile_ids))
-        fold_objects = objects.select(
-            object_ids,
-            tile_id=np.searchsorted(tile_ids, image_ids[object_ids]),
-            tiles=fold_tiles,
-        )
+        # the AOI's objects: those on its tiles
+        on_fold_tiles = objects.df[Col.TILE_ID].isin(fold_tiles.df[Col.TILE_ID])
+        fold_objects = objects.select(np.flatnonzero(on_fold_tiles), tiles=fold_tiles)
         folds[name] = (fold_tiles, fold_objects)
     return folds

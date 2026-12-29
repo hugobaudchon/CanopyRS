@@ -149,7 +149,8 @@ def write_coco(
       Without a column, a list of one category is used for every object, and without a list
       either, a single "NoCategory".
 
-    Raises a ValueError if an object has no image, if an image has no file of its own, or if
+    Raises a ValueError if an object has no image, if an image has no file of its own, if a tile
+    has several rows (a COCO file has one image per tile), or if
     ``categories`` isn't valid (a category without an id, name or supercategory, a name or an id
     given twice, or several categories without a column).
     """
@@ -159,6 +160,10 @@ def write_coco(
     if imagery[Col.PATH].isna().any():
         raise ValueError(
             "Every image of a COCO file needs a file of its own: write the tiles to disk first"
+        )
+    if imagery[Col.TILE_ID].duplicated().any():
+        raise ValueError(
+            "A COCO file has one image per tile: keep the tiles' rows on one source first"
         )
 
     # the images
@@ -173,7 +178,8 @@ def write_coco(
     coco_categories, category_ids = _coco_categories(names, categories, len(objects))
 
     # the annotations
-    image_ids = objects.df[Col.TILE_ID].astype(int).to_list()
+    position = {tile_id: i for i, tile_id in enumerate(imagery[Col.TILE_ID])}
+    image_ids = [position[tile_id] for tile_id in objects.df[Col.TILE_ID]]
     scores = objects.df[score_column].to_list() if score_column else [None] * len(objects)
     attributes = {column: objects.df[column].to_list() for column in attribute_columns}
     annotations = []

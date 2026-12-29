@@ -74,13 +74,13 @@ def test_split_objects_with_their_tile():
     train_tiles, train_objects = folds["train"]
     valid_tiles, valid_objects = folds["valid"]
 
-    # Each fold's objects are on its own tiles, with their score.
+    # Each fold's objects are on its own tiles, with their score and their tile's id.
     assert train_objects.tiles is train_tiles
     assert list(train_objects.df[Col.DETECTOR_SCORE]) == [0.2, 0.4]
     assert list(train_objects.df[Col.TILE_ID]) == [0, 1]
     assert valid_objects.tiles is valid_tiles
     assert list(valid_objects.df[Col.DETECTOR_SCORE]) == [0.1, 0.3, 0.5]
-    assert list(valid_objects.df[Col.TILE_ID]) == [2, 0, 1]
+    assert list(valid_objects.df[Col.TILE_ID]) == [4, 2, 3]
     # Every object is in exactly one fold.
     assert len(train_objects) + len(valid_objects) == len(objects)
 

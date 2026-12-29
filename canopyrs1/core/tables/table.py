@@ -16,7 +16,7 @@ class Table:
     ``_check_parent_ids``.
 
     A table's rows are never removed or reordered: a step that keeps some rows makes a new table
-    (see each table's ``select``). A parent id is the parent row's position in the parent table.
+    (see each table's ``select``). A parent id is the id of a row of the parent table.
     """
 
     id_column = None
@@ -29,15 +29,15 @@ class Table:
         self.df = df
 
     def _check_parent_ids(self, column: str, parent: "Table | None") -> None:
-        """Raise a ValueError if an id in ``column`` is outside ``parent``, the table these ids
-        point to. Does nothing if ``parent`` is None."""
+        """Raise a ValueError if an id in ``column`` isn't an id of ``parent``, the table these
+        ids point to. Does nothing if ``parent`` is None."""
         if parent is None:
             return
         ids = self.df[column].dropna()
-        if len(ids) and (ids.min() < 0 or ids.max() >= len(parent)):
+        if not ids.isin(parent.df[parent.id_column]).all():
             raise ValueError(
                 f"{type(self).__name__}.{column} has ids outside its parent "
-                f"{type(parent).__name__}, which has {len(parent)} rows"
+                f"{type(parent).__name__}"
             )
 
     def _select_rows(self, ids: Sequence[int], columns: dict[str, object] | None) -> pd.DataFrame:
