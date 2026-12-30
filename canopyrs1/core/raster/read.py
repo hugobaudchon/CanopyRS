@@ -30,80 +30,68 @@ def _is_rotated(transform: Sequence[float]) -> bool:
     return transform[1] != 0 or transform[3] != 0
 
 
-def _file_window(src: DatasetReader, georef: Georef) -> Window:
-    """Return the window of ``src``'s own pixels covering the image described by ``georef``, in the
-    same CRS and with neither rotated. Its offsets and size are fractional when the image's pixels
-    don't line up with the file's."""
-    a, _, c, _, e, f = georef["transform"]
-    inverse = ~src.transform
-    col = inverse.a * c + inverse.b * f + inverse.c
-    row = inverse.d * c + inverse.e * f + inverse.f
+def _find_window(src: DatasetReader, georef: Georef) -> Window:
+    """Return where the image described by ``georef`` is, in the pixels of the raster ``src``. They
+    are in the same CRS, and neither is rotated. The window's numbers aren't whole if the pixels of
+    the image don't line up with those of the raster."""
+    a, _, x, _, e, y = georef["transform"]
+    col, row = ~src.transform * (x, y)
     width = georef["width"] * a / src.transform.a
     height = georef["height"] * e / src.transform.e
-    return Window(col, row, width, height)
+
+    # remove the rounding errors, so that pixels that line up are read as they are
+    return Window(round(col, 6), round(row, 6), round(width, 6), round(height, 6))
 
 
-def _lies_on_file_pixels(window: Window, georef: Georef) -> bool:
-    """Return whether ``window`` covers whole file pixels, one image pixel per file pixel."""
-    return (
-        math.isclose(window.width, georef["width"], abs_tol=1e-6)
-        and math.isclose(window.height, georef["height"], abs_tol=1e-6)
-        and abs(window.col_off - round(window.col_off)) < 1e-6
-        and abs(window.row_off - round(window.row_off)) < 1e-6
-    )
+def _find_inside(start: float, length: float, n_pixels: int, raster_length: int) -> slice:
+    """Return which pixels of an image have their centre inside the raster, along its width or its
+    height. The image has ``n_pixels``, and goes from ``start`` to ``start + length`` in the pixels
+    of the raster, which has ``raster_length`` of them."""
+    pixel_size = length / n_pixels
+    first_inside = math.ceil(-start / pixel_size - 0.5)
+    last_inside = math.floor((raster_length - start) / pixel_size - 0.5)
+
+    # keep only the pixels of the image: there are none if it is entirely outside the raster
+    first = max(first_inside, 0)
+    end = min(last_inside + 1, n_pixels)
+    return slice(first, max(first, end))
 
 
-def _read_file_window(
+def _read_in_same_crs(
     src: DatasetReader,
-    window: Window,
-    bands: list[int],
-    fill: float,
-    **options,
-) -> np.ndarray:
-    """Return the pixels of ``window`` (in ``src``'s own pixels), with ``fill`` outside the raster.
-    ``options`` are other arguments of rasterio's ``read``."""
-    is_inside = (
-        window.col_off > -1e-6
-        and window.row_off > -1e-6
-        and window.col_off + window.width < src.width + 1e-6
-        and window.row_off + window.height < src.height + 1e-6
-    )
-    if is_inside:
-        return src.read(bands, window=window, **options)
-
-    # only then read past the edges, as rasterio opens the file again to do it
-    return src.read(bands, window=window, boundless=True, fill_value=fill, **options)
-
-
-def _read_resampled(
-    src: DatasetReader,
-    window: Window,
     georef: Georef,
     bands: list[int],
     fill: float,
 ) -> np.ndarray:
-    """Return the pixels of ``window`` (in ``src``'s own pixels), resampled to ``georef``'s width
-    and height with bilinear interpolation. Pixels outside the raster are ``fill``."""
-    width, height = georef["width"], georef["height"]
-    pixels = _read_file_window(
-        src,
-        window,
+    """Return the pixels of the image described by ``georef``, which is in the CRS of ``src``, with
+    neither rotated. They are resampled if they don't line up with those of the raster. Pixels
+    outside the raster are ``fill``."""
+    n_rows, n_cols = georef["height"], georef["width"]
+    pixels = np.full((len(bands), n_rows, n_cols), fill, dtype=src.dtypes[bands[0] - 1])
+
+    # find the pixels that are inside the raster
+    window = _find_window(src, georef)
+    rows = _find_inside(window.row_off, window.height, n_rows, src.height)
+    cols = _find_inside(window.col_off, window.width, n_cols, src.width)
+    inside = pixels[:, rows, cols]
+    if inside.size == 0:
+        return pixels
+
+    # find the part of the raster they cover. A pixel cut by the edge can be half outside: leaving
+    # that half out moves the pixels near the edge by less than half of one
+    row_size, col_size = window.height / n_rows, window.width / n_cols
+    top = max(window.row_off + rows.start * row_size, 0)
+    left = max(window.col_off + cols.start * col_size, 0)
+    bottom = min(window.row_off + rows.stop * row_size, src.height)
+    right = min(window.col_off + cols.stop * col_size, src.width)
+
+    # read them, resampled if needed
+    inside[:] = src.read(
         bands,
-        fill,
-        out_shape=(len(bands), height, width),
+        window=Window(left, top, right - left, bottom - top),
+        out_shape=inside.shape,
         resampling=Resampling.bilinear,
     )
-
-    # find the centre of each column and row of pixels, in the file's columns and rows
-    file_cols = window.col_off + (np.arange(width) + 0.5) * window.width / width
-    file_rows = window.row_off + (np.arange(height) + 0.5) * window.height / height
-
-    # Resampling can spread the raster's edge one pixel outward: empty the pixels whose centre is
-    # outside the raster.
-    is_col_outside = (file_cols < 0) | (file_cols > src.width)
-    is_row_outside = (file_rows < 0) | (file_rows > src.height)
-    pixels[:, :, is_col_outside] = fill
-    pixels[:, is_row_outside, :] = fill
     return pixels
 
 
@@ -147,15 +135,7 @@ def read_window(
         with vrt:
             return vrt.read(bands)
 
-    # read directly if the image's pixels are exactly the file's pixels
-    window = _file_window(src, georef)
-    if _lies_on_file_pixels(window, georef):
-        col, row = round(window.col_off), round(window.row_off)
-        window = Window(col, row, georef["width"], georef["height"])
-        return _read_file_window(src, window, bands, fill)
-
-    # otherwise resample (same CRS, another resolution)
-    return _read_resampled(src, window, georef, bands, fill)
+    return _read_in_same_crs(src, georef, bands, fill)
 
 
 def get_alpha_band(src: DatasetReader) -> int | None:

@@ -140,14 +140,36 @@ def test_past_the_edges(rgb_raster, tmp_path):
 
 
 @pytest.mark.parametrize("settings", [dict(), dict(ground_resolution=0.2)])
-def test_a_window_inside_the_raster_does_not_open_it_again(utm_blocks, settings):
+@pytest.mark.parametrize("col", [32, -20])  # inside the raster, and past its edge
+def test_the_file_is_not_opened_again(utm_blocks, settings, col):
     # Once deleted, the file can still be read by whoever has it open, but not opened again.
     with rasterio.open(utm_blocks) as src:
         georef = get_resampled_georef(src, **settings)
-        window = window_georef(georef, col_off=32, row_off=32, width=64, height=64)
+        window = window_georef(georef, col_off=col, row_off=32, width=64, height=64)
         before = read_window(src, window)
         utm_blocks.unlink()
         np.testing.assert_array_equal(read_window(src, window), before)
+
+
+@pytest.mark.parametrize("settings", [dict(), dict(ground_resolution=0.2)])
+@pytest.mark.parametrize("col, row", [(-64, 0), (0, -100), (400, 0), (0, 400)])
+def test_a_window_entirely_outside_the_raster_is_empty(utm_blocks, settings, col, row):
+    with rasterio.open(utm_blocks) as src:
+        georef = get_resampled_georef(src, **settings)
+        window = window_georef(georef, col_off=col, row_off=row, width=64, height=64)
+        pixels = read_window(src, window)
+        assert pixels.shape == (3, 64, 64) and not pixels.any()
+
+
+def test_pixels_shifted_by_half_of_one_are_the_mean_of_their_neighbours(rgb_raster):
+    # As a second date with pixels of the same size, that don't start at the same place.
+    with rasterio.open(rgb_raster) as src:
+        georef = {**read_georef(src), "width": 100, "height": 100}
+        georef["transform"] = [1, 0, 10.5, 0, -1, 256]
+        pixels = read_window(src, georef).astype(int)
+        source = src.read().astype(int)
+    expected = (source[:, :100, 10:110] + source[:, :100, 11:111]) / 2
+    assert np.abs(pixels - expected).max() <= 1
 
 
 def test_bands(rgba_raster):
@@ -330,12 +352,16 @@ def test_real_crop_reprojected(real_raster):
             assert np.abs(pixels - _cut(reference, col, row, 512, 512)).mean() < 1
 
 
-@pytest.mark.parametrize("settings", [dict(), dict(ground_resolution=0.05)])
-def test_real_crop_one_band_read_then_sliced(real_raster, settings):
-    # The loader reads full-width bands of rows at once and slices the tiles out of them, which
-    # must give exactly what reading each tile on its own gives.
+@pytest.mark.parametrize(
+    "settings, tolerance",
+    [(dict(), 0), (dict(ground_resolution=0.05), 1)],
+)
+def test_real_crop_one_band_read_then_sliced(real_raster, settings, tolerance):
+    # The loader reads large blocks and cuts the tiles out of them, which must give what reading
+    # each tile on its own gives. Resampled pixels can be rounded differently.
     with rasterio.open(real_raster) as src:
         resampled = get_resampled_georef(src, **settings)
+        resampled["width"] -= 1  # without the last pixels, which the edge of the raster can cut
         band_georef = window_georef(
             resampled,
             col_off=0,
@@ -346,7 +372,22 @@ def test_real_crop_one_band_read_then_sliced(real_raster, settings):
         band = read_window(src, band_georef)
         for col in (0, 1024, resampled["width"] - 512):
             tile = window_georef(resampled, col_off=col, row_off=512, width=512, height=512)
-            np.testing.assert_array_equal(band[:, :, col : col + 512], read_window(src, tile))
+            expected = read_window(src, tile).astype(int)
+            assert np.abs(band[:, :, col : col + 512] - expected).max() <= tolerance
+
+
+def test_real_crop_pixels_cut_by_the_edge_barely_move_the_others(real_raster):
+    # The raster is 3586.8 pixels of 5 cm wide: the last pixel is cut by its edge.
+    with rasterio.open(real_raster) as src:
+        resampled = get_resampled_georef(src, ground_resolution=0.05)
+        width = resampled["width"]
+        band = window_georef(resampled, col_off=0, row_off=512, width=width, height=512)
+        without_last = {**band, "width": width - 1}
+        pixels = read_window(src, band).astype(int)
+        expected = read_window(src, without_last).astype(int)
+    assert pixels[:3, :, -1].any()  # the cut pixels are read too
+    one_pixel_away = np.abs(expected[:, :, 1:] - expected[:, :, :-1]).mean()
+    assert np.abs(pixels[:, :, :-1] - expected).mean() < one_pixel_away / 4
 
 
 def test_real_crop_alpha_band(real_raster):
