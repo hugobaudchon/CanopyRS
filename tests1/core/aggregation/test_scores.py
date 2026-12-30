@@ -47,8 +47,8 @@ def test_a_score_with_a_weight_of_0_is_ignored(method):
     assert list(scores) == pytest.approx([0.9, 0.2])
 
 
-def test_a_missing_score_counts_as_0():
-    objects = _objects([0.8], [np.nan])
+def test_a_score_only_some_objects_have_counts_as_0_for_the_others():
+    objects = _objects([0.8, 0.8], [np.nan, 0.5])
     assert combine_scores(objects, EQUAL_WEIGHTS, ARITHMETIC_MEAN)[0] == pytest.approx(0.4)
     assert combine_scores(objects, EQUAL_WEIGHTS, GEOMETRIC_MEAN)[0] == 0
     assert combine_scores(objects, EQUAL_WEIGHTS, HARMONIC_MEAN)[0] == pytest.approx(0, abs=1e-9)
@@ -68,9 +68,16 @@ def test_bad_weights_are_refused(weights):
         combine_scores(_objects([0.9], [0.4]), weights)
 
 
-def test_a_weighted_score_the_objects_don_t_have_is_refused():
-    with pytest.raises(ValueError, match="don't have the score columns.*classifier_score"):
+def test_a_weighted_score_that_no_object_has_is_refused():
+    # Without the column, and with an empty one.
+    with pytest.raises(ValueError, match="None of the objects has a score.*classifier_score"):
         combine_scores(_objects([0.9], [0.4]), {Col.CLASSIFIER_SCORE: 1})
+    with pytest.raises(ValueError, match="None of the objects has a score.*segmenter_score"):
+        combine_scores(_objects([0.9, 0.8], [np.nan, np.nan]), EQUAL_WEIGHTS)
+
+
+def test_real_scores_of_0_are_accepted():
+    assert list(combine_scores(_objects([0.0, 0.0], [0.0, 0.0]), EQUAL_WEIGHTS)) == [0, 0]
 
 
 def test_an_unknown_method_is_refused():

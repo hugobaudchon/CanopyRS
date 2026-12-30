@@ -6,6 +6,8 @@ of the worse object.
   if several have the same.
 - Two objects that may overlap are a pair: the one with the better score is the winner, the other
   the loser.
+- Objects of different dates (``timestamp``) are never compared: they may be the same tree, seen
+  twice. Those without a date are compared with each other.
 - The result is that of going through the objects one by one, from the best score to the worst.
   Many pairs are settled at once instead, which is much faster.
 """
@@ -42,11 +44,24 @@ def _rank_objects(objects: Objects) -> gpd.GeoDataFrame:
     return ranking[has_area]
 
 
-def _find_pairs(geometries: np.ndarray) -> pd.DataFrame:
-    """Return the pairs of ``geometries`` whose bounding boxes meet: the shapes themselves may not
-    overlap, which is slower to check. ``geometries`` must be sorted from the best score to the
-    worst. A pair is the row numbers of its winner and its loser. The pairs are sorted by loser, and
-    those of a loser from its best winner to its worst."""
+def _number_dates(ranking: gpd.GeoDataFrame) -> np.ndarray:
+    """Return one number per object. Objects of the same date have the same number, and so do those
+    without a date."""
+    if Col.TIMESTAMP not in ranking.columns:
+        return np.zeros(len(ranking), dtype=int)
+    numbers, _ = pd.factorize(ranking[Col.TIMESTAMP], use_na_sentinel=False)
+    return numbers
+
+
+def _find_pairs(ranking: gpd.GeoDataFrame) -> pd.DataFrame:
+    """Return the pairs of objects of the same date whose bounding boxes meet. Their shapes may not
+    overlap, which is slower to check.
+
+    A pair holds the positions of its winner and its loser in ``ranking``, the table of
+    ``_rank_objects``. The pairs are sorted by loser, and those of a loser from its best winner to
+    its worst."""
+    geometries = ranking.geometry.to_numpy()
+    dates = _number_dates(ranking)
     tree = shapely.STRtree(geometries)
     all_pairs = []
     for start in range(0, len(geometries), _CHUNK_SIZE):
@@ -54,10 +69,12 @@ def _find_pairs(geometries: np.ndarray) -> pd.DataFrame:
         losers, winners = tree.query(chunk)
         losers = losers + start
 
-        # keep each pair once, seen from its loser
+        # keep each pair of the same date once, seen from its loser
         is_better = winners < losers
+        has_same_date = dates[winners] == dates[losers]
+        is_pair = is_better & has_same_date
         pairs = pd.DataFrame(
-            {_WINNER: winners[is_better], _LOSER: losers[is_better]},
+            {_WINNER: winners[is_pair], _LOSER: losers[is_pair]},
             dtype="int32",
         )
         all_pairs.append(pairs.sort_values([_LOSER, _WINNER]))
@@ -149,7 +166,7 @@ def nms_iou(objects: Objects, threshold: float) -> Objects:
         return shared / covered > threshold
 
     # remove the losers with a high IoU, and return the other objects in the order they had
-    is_removed = _settle_pairs(_find_pairs(geometries), len(ranking), has_high_iou)
+    is_removed = _settle_pairs(_find_pairs(ranking), len(ranking), has_high_iou)
     kept_rows = ranking.index[~is_removed]
     return objects.select(sorted(kept_rows))
 
@@ -179,9 +196,9 @@ def nms_ioa_disambiguate(
     threshold: float,
     min_part_ratio: float = 0.5,
 ) -> Objects:
-    """Return the objects left, without any overlap between them. An object that overlaps a better
-    one is removed if the area they share is above ``threshold``, as a share of its own area (the
-    IoA). Otherwise that area is cut out of it.
+    """Return the objects left, without any overlap between those of the same date. An object that
+    overlaps a better one is removed if the area they share is above ``threshold``, as a share of
+    its own area (the IoA). Otherwise that area is cut out of it.
 
     If a cut splits an object, only its largest part is kept, or nothing if that part isn't more
     than ``min_part_ratio`` of what the cut left. A box that is no longer a rectangle becomes a
@@ -213,7 +230,7 @@ def nms_ioa_disambiguate(
         is_loser_removed[to_cut] = shapely.is_empty(pieces)
         return is_loser_removed
 
-    pairs = _find_pairs(geometries)
+    pairs = _find_pairs(ranking)
     is_removed = _settle_pairs(pairs, len(ranking), has_high_ioa_or_is_cut_away)
 
     # find the kind of the boxes that were cut, as they may no longer be rectangles

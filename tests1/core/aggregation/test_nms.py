@@ -162,6 +162,21 @@ def test_options_out_of_range_are_refused(options):
 
 
 # =============================================================================
+# Dates
+# =============================================================================
+
+
+@pytest.mark.parametrize("nms_function", [nms_iou, nms_ioa_disambiguate])
+def test_objects_of_different_dates_are_not_compared(nms_function):
+    # The same object, twice at each date and twice without a date: the best of each is kept.
+    timestamps = [2024, 2024, 2025, 2025, None, None]
+    scores = [0.9, 0.8, 0.3, 0.4, 0.6, 0.5]
+    objects = _objects([_strip(0)] * 6, scores, **{Col.TIMESTAMP: timestamps})
+    left = nms_function(objects, threshold=0.5)
+    assert list(left.df[Col.OBJECT_ID]) == [0, 3, 4]
+
+
+# =============================================================================
 # Many objects, compared with a plain NMS
 # =============================================================================
 

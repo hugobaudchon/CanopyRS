@@ -15,8 +15,8 @@ def combine_scores(
     weights: dict[str, float],
     method: str = GEOMETRIC_MEAN,
 ) -> pd.Series:
-    """Return one score per object: the weighted mean of its models' scores. A missing score
-    counts as 0.
+    """Return one score per object: the weighted mean of its models' scores. A score that some
+    objects don't have counts as 0 for them.
 
     - ``weights``: the weight of each score column, by Col name: ``{Col.DETECTOR_SCORE: 2,
       Col.SEGMENTER_SCORE: 1}``. Only their proportions matter. A column with a weight of 0 is
@@ -24,8 +24,8 @@ def combine_scores(
     - ``method``: the kind of mean, one of WEIGHTING_METHODS. With the geometric and harmonic
       means, one bad score is enough to give a bad mean.
 
-    Raises a ValueError if a weight is negative, if no weight is above 0, if a weighted column
-    isn't in ``objects``, or if ``method`` is unknown."""
+    Raises a ValueError if a weight is negative, if no weight is above 0, if no object has a score
+    in a weighted column, or if ``method`` is unknown."""
     # check the method and the weights
     if method not in WEIGHTING_METHODS:
         raise ValueError(f"Unknown method {method!r}, expected one of {WEIGHTING_METHODS}")
@@ -33,9 +33,9 @@ def combine_scores(
     if (weights < 0).any() or weights.sum() == 0:
         raise ValueError(f"Weights can't be negative, and one must be above 0: got {dict(weights)}")
     weights = weights[weights > 0]
-    missing_columns = weights.index.difference(objects.df.columns)
-    if len(missing_columns):
-        raise ValueError(f"The objects don't have the score columns {list(missing_columns)}")
+    missing_columns = [column for column in weights.index if not objects.has_column(column)]
+    if missing_columns:
+        raise ValueError(f"None of the objects has a score in the columns {missing_columns}")
 
     # make the weights sum to 1, and compute the mean
     weights = weights / weights.sum()
