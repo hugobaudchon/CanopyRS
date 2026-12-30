@@ -9,7 +9,8 @@ from shapely.geometry import MultiPolygon, Point, box
 from canopyrs1.core.constants import ALL_DATES, Col, GeomKind
 from canopyrs1.core.io.gpkg import write_gpkg
 from canopyrs1.core.tables.imagery import Tiles
-from canopyrs1.core.tables.objects import Objects
+from canopyrs1.core.tables.objects import TILE_ROW, Objects
+from tests1.conftest import make_georef
 
 
 def _objects():
@@ -47,6 +48,18 @@ def test_dates_are_written_and_read_back(timestamps, tmp_path):
     objects = _objects().select(range(3), columns={Col.TIMESTAMP: timestamps})
     path = write_gpkg(objects.df, tmp_path / "objects.gpkg")
     assert list(Objects.from_file(path).df[Col.TIMESTAMP]) == timestamps
+
+
+def test_numbers_as_dates_still_match_the_tiles_once_read_back(tmp_path):
+    # One tile seen at dates 0 and 1, with an object at each date and one on both.
+    tiles = Tiles.build(
+        georef=[make_georef()] * 2, timestamp=[0, 1], columns={Col.TILE_ID: [0, 0]}
+    )
+    columns = {Col.TILE_ID: 0, Col.TIMESTAMP: [0, 1, ALL_DATES]}
+    objects = _objects().select(range(3), columns=columns)
+    path = write_gpkg(objects.df, tmp_path / "objects.gpkg")
+    matches = Objects.from_file(path).match_tile_rows(tiles)
+    assert list(matches[TILE_ROW]) == [0, 1, 0, 1]
 
 
 def test_lists_dicts_and_arrays_are_written_as_json(tmp_path):

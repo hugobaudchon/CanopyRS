@@ -184,7 +184,8 @@ class Objects(Table):
     def match_tile_rows(self, tiles: Tiles) -> pd.DataFrame:
         """Find the rows of ``tiles`` each object is seen on: those of its tile that have its
         ``timestamp``, or all of them if it has ``ALL_DATES``. If ``tiles`` have one date or none,
-        an object doesn't need a ``timestamp``: it is on all the rows of its tile.
+        an object doesn't need a ``timestamp``: it is on all the rows of its tile. A number and its
+        text, 0 and "0", are the same date.
 
         Returns a table with one line per match, in the order of the objects: the row position of
         the object (``OBJECT_ROW``) and that of the tile (``TILE_ROW``).
@@ -226,7 +227,9 @@ class Objects(Table):
         has_no_date = matches[object_date].isna()
         is_on_all_dates = matches[object_date] == ALL_DATES
         has_same_date = matches[object_date] == matches[tile_date]
-        matches = matches[has_no_date | is_on_all_dates | has_same_date]
+        # a GeoPackage gives numbers back as text if they were saved along with ALL_DATES
+        has_same_text = matches[object_date].astype(str) == matches[tile_date].astype(str)
+        matches = matches[has_no_date | is_on_all_dates | has_same_date | has_same_text]
         if matches[OBJECT_ROW].nunique() < len(self):
             raise ValueError("Some objects have a timestamp that none of their tile's rows has")
         return matches[[OBJECT_ROW, TILE_ROW]].reset_index(drop=True)

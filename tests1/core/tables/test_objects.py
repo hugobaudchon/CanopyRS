@@ -262,8 +262,10 @@ def _on_dated_tiles(timestamp):
     return objects, tiles
 
 
-def test_objects_are_on_the_rows_of_their_date():
-    objects, tiles = _on_dated_tiles([2025, ALL_DATES, 2024])
+@pytest.mark.parametrize("timestamp", [[2025, ALL_DATES, 2024], ["2025", ALL_DATES, "2024"]])
+def test_objects_are_on_the_rows_of_their_date(timestamp):
+    # The tiles have numbers as dates: their text is the same date.
+    objects, tiles = _on_dated_tiles(timestamp)
     matches = objects.match_tile_rows(tiles)
     assert list(matches[OBJECT_ROW]) == [0, 1, 1, 2]
     assert list(matches[TILE_ROW]) == [2, 1, 2, 1]
