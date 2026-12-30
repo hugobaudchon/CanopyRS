@@ -3,10 +3,11 @@
 import warnings
 from collections.abc import Sequence
 
-import rasterio
 from rasterio.enums import ColorInterp
+from rasterio.errors import RasterioIOError
 
 from canopyrs1.core.constants import RGB_BANDS
+from canopyrs1.core.raster.open import open_raster
 from canopyrs1.core.types import PathLike
 
 
@@ -34,8 +35,8 @@ def validate_rgb_raster(
     """
     # open
     try:
-        src = rasterio.open(path)
-    except rasterio.errors.RasterioIOError as error:
+        src = open_raster(path)
+    except RasterioIOError as error:
         raise RasterValidationError(f"Can't open the raster {path}: {error}") from error
 
     with src:

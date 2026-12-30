@@ -123,10 +123,7 @@ def _count_pixels(block):
 def _read(images):
     """Read each block once, and return the pixels of each image by its row number."""
     plan = plan_reads(images)
-    block_pixels = {}
-    for block in _get_blocks(plan):
-        with rasterio.open(block.path) as src:
-            block_pixels[block] = read_block(src, block)
+    block_pixels = {block: read_block(block) for block in _get_blocks(plan)}
     return {image.row: assemble_image(image, block_pixels) for image in plan}
 
 

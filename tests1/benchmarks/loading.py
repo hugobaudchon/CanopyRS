@@ -9,10 +9,12 @@ first one are read. The ways compared are:
   pixels they share;
 - ``big-reads``: neighbouring tiles are read together, in one big read cut into tiles;
 - ``blocks``: the raster is read in large blocks that don't overlap, each only once, and each tile
-  is put together from the blocks it touches.
+  is put together from the blocks it touches. This is the prototype of ``ImageLoader``;
+- ``loader``: the ``ImageLoader`` itself.
 
 Each runs in a new process, so that none finds the pixels another has read. The data downloaded is
-that of the whole computer: don't download anything else in the meantime.
+that of the whole computer: don't download anything else in the meantime. With ``--repeats``, the
+order is reversed each time, so that a slower connection or a faster server favours none.
 """
 
 import argparse
@@ -32,11 +34,12 @@ from shapely.geometry import box
 
 from canopyrs1.core.constants import Col
 from canopyrs1.core.geometry.georef import Georef, window_georef
+from canopyrs1.core.loading.loader import ImageLoader
 from canopyrs1.core.raster.read import read_window
 from canopyrs1.core.tables.imagery import Sources, Tiles
 from canopyrs1.core.tiling.grid import grid_tiles
 
-METHODS = ["cache", "big-reads", "blocks"]
+METHODS = ["cache", "big-reads", "blocks", "loader"]
 BANDS = [1, 2, 3]
 
 # The files each thread has open: a file can't be read by two threads at the same time.
@@ -57,7 +60,11 @@ def cut_tiles(args: argparse.Namespace) -> Tiles:
     middle = tiles.df.geometry[is_first].union_all().centroid
     half = args.area / 2
     square = box(middle.x - half, middle.y - half, middle.x + half, middle.y + half)
-    return tiles.select(np.flatnonzero(tiles.df.geometry.within(square)))
+    is_inside = tiles.df.geometry.within(square)
+
+    # keep only some of them, at random
+    is_kept = np.random.default_rng(0).random(len(tiles)) < args.share_kept
+    return tiles.select(np.flatnonzero(is_inside & is_kept))
 
 
 def is_striped(path: str) -> bool:
@@ -281,6 +288,19 @@ def read_in_blocks(tiles: Tiles, args: argparse.Namespace) -> tuple[list[float],
 
 
 # =============================================================================
+# The loader
+
+
+def read_with_loader(tiles: Tiles, args: argparse.Namespace) -> tuple[list[float], int]:
+    """Read ``tiles`` with an ``ImageLoader``, and return the mean pixel of each and the number of
+    blocks read."""
+    images = ImageLoader(tiles, n_reading_threads=args.threads)
+    means = [get_mean(pixels) for _, pixels in images]
+    n_blocks = len({block for image in images.images_to_read for block in image.blocks})
+    return means, n_blocks
+
+
+# =============================================================================
 
 
 def get_mean(tile: np.ndarray) -> float:
@@ -299,8 +319,9 @@ def forget_local_files(paths: list[str]) -> None:
             os.close(file)
 
 
-def measure(method: str, tiles: Tiles, args: argparse.Namespace) -> None:
-    """Read ``tiles`` with ``method``, and print the time, download and memory it takes."""
+def measure(method: str, tiles: Tiles, args: argparse.Namespace) -> float:
+    """Read ``tiles`` with ``method``, print the time, download and memory it takes, and return the
+    time."""
     # these are read by GDAL when it opens its first file
     os.environ["GDAL_CACHEMAX"] = str(args.cache_mb)
     os.environ["GDAL_DISABLE_READDIR_ON_OPEN"] = "EMPTY_DIR"
@@ -311,6 +332,8 @@ def measure(method: str, tiles: Tiles, args: argparse.Namespace) -> None:
     start = time.perf_counter()
     if method == "blocks":
         means, n_reads = read_in_blocks(tiles, args)
+    elif method == "loader":
+        means, n_reads = read_with_loader(tiles, args)
     else:
         means, n_reads = read_in_groups(tiles, method, args)
     duration = time.perf_counter() - start
@@ -323,12 +346,15 @@ def measure(method: str, tiles: Tiles, args: argparse.Namespace) -> None:
         f"mean pixel {np.mean(means):.3f}",
         flush=True,
     )
+    return duration
 
 
 def main():
     parser = argparse.ArgumentParser(description="Compare ways of reading the tiles of rasters.")
     parser.add_argument("rasters", nargs="+", help="paths or URLs of the dates of one place")
     parser.add_argument("--methods", nargs="+", choices=METHODS, default=METHODS)
+    parser.add_argument("--repeats", type=int, default=1, help="times each method is run")
+    parser.add_argument("--share-kept", type=float, default=1, help="share of the tiles to read")
     parser.add_argument("--area", type=float, default=620, help="side of the square read, in m")
     parser.add_argument("--tile-size", type=int, default=1777)
     parser.add_argument("--tile-overlap", type=float, default=0.75)
@@ -341,11 +367,17 @@ def main():
 
     tiles = cut_tiles(args)
     print(f"{len(tiles)} tiles of {len(args.rasters)} raster(s), {args.threads} threads")
-    context = multiprocessing.get_context("spawn")
-    for method in args.methods:
-        process = context.Process(target=measure, args=(method, tiles, args))
-        process.start()
-        process.join()
+    durations = {method: [] for method in args.methods}
+    with multiprocessing.get_context("spawn").Pool(1, maxtasksperchild=1) as new_process:
+        for repeat in range(args.repeats):
+            methods = args.methods if repeat % 2 == 0 else args.methods[::-1]
+            for method in methods:
+                durations[method].append(new_process.apply(measure, (method, tiles, args)))
+
+    if args.repeats > 1:
+        print("Median, fastest and slowest:")
+        for method, times in durations.items():
+            print(f"{method:>9}: {np.median(times):.1f} s ({min(times):.1f} to {max(times):.1f})")
 
 
 if __name__ == "__main__":

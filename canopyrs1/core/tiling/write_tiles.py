@@ -6,13 +6,13 @@ from pathlib import Path
 import geopandas as gpd
 import numpy as np
 import pandas as pd
-import rasterio
 
 from canopyrs1.core.constants import Col
 from canopyrs1.core.geometry.georef import Georef, crs_to_pixel, get_footprints
 from canopyrs1.core.loading.read_image import read_image
 from canopyrs1.core.naming import NameConvention
 from canopyrs1.core.raster.conversion import to_uint8
+from canopyrs1.core.raster.open import open_raster
 from canopyrs1.core.raster.resampling import get_resampled_georef
 from canopyrs1.core.raster.write import write_raster
 from canopyrs1.core.tables.imagery import Tiles
@@ -51,7 +51,7 @@ def _get_file_names(
     # get the georef of each source file, at the tiles' resolution
     rasters = {}
     for source_path in tiles[Col.SOURCE_PATH].unique():
-        with rasterio.open(source_path) as src:
+        with open_raster(source_path) as src:
             rasters[source_path] = get_resampled_georef(
                 src,
                 ground_resolution=ground_resolution,
@@ -91,7 +91,7 @@ def _write_one(
 ) -> Georef | None:
     """Write ``tile``, a row of a tiles table in ``crs``, to its ``path``, and return the georef of
     the file. If the tile is to be skipped (see ``read_image``), write nothing and return None."""
-    with rasterio.open(tile[Col.SOURCE_PATH]) as src:
+    with open_raster(tile[Col.SOURCE_PATH]) as src:
         pixels = read_image(src, tile, crs, all_bands=True)
         colorinterp = list(src.colorinterp)
     if pixels is None:

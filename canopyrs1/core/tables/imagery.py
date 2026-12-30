@@ -6,10 +6,10 @@ from pathlib import Path
 
 import geopandas as gpd
 import pandas as pd
-import rasterio
 
 from canopyrs1.core.constants import RGB_BANDS, Col, Modality
 from canopyrs1.core.geometry.georef import Georef, get_footprints, read_georef
+from canopyrs1.core.raster.open import open_raster
 from canopyrs1.core.tables.table import Table
 from canopyrs1.core.types import PathLike
 
@@ -95,7 +95,7 @@ class Imagery(Table):
         # read each georef from its file's header
         georefs = []
         for path in paths:
-            with rasterio.open(path) as src:
+            with open_raster(path) as src:
                 georefs.append(read_georef(src))
         return cls.build(
             georef=georefs,

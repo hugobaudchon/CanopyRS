@@ -6,6 +6,8 @@ code, so a bug in the code under test can't hide in its own fixtures), and a hel
 image's georef.
 """
 
+import subprocess
+import sys
 from pathlib import Path
 
 import geopandas as gpd
@@ -17,6 +19,8 @@ from rasterio.transform import from_origin
 from rasterio.windows import Window
 from rasterio.windows import transform as window_transform
 from shapely.geometry import Point, box
+
+from canopyrs1.core.raster.open import _RETRIES
 
 ASSETS = Path(__file__).parent.parent / "assets"
 REAL_RASTER_PATH = ASSETS / "20240130_zf2tower_m3m_rgb_test_crop.tif"
@@ -91,6 +95,21 @@ def rgb_raster(tmp_path):
         y0=256.0,
         gsd=1.0,
     )
+
+
+@pytest.fixture
+def busy_server(rgb_raster, monkeypatch):
+    """Return the URL of ``rgb_raster``, on a server that refuses one request out of three (see
+    busy_server.py). Opening a raster tries again faster than usual."""
+    monkeypatch.setitem(_RETRIES, "GDAL_HTTP_RETRY_DELAY", 0.05)
+    script = Path(__file__).with_name("busy_server.py")
+    server = subprocess.Popen(
+        [sys.executable, str(script), str(rgb_raster)], stdout=subprocess.PIPE, text=True
+    )
+    port = int(server.stdout.readline())
+    yield f"http://127.0.0.1:{port}/rgb.tif"
+    server.kill()
+    server.wait()
 
 
 @pytest.fixture

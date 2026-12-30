@@ -15,7 +15,6 @@ from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
-import rasterio
 from affine import Affine
 from shapely.geometry.base import BaseGeometry
 
@@ -29,6 +28,7 @@ from canopyrs1.core.geometry.georef import (
     window_georef,
 )
 from canopyrs1.core.geometry.shapes import get_overlaps
+from canopyrs1.core.raster.open import open_raster
 from canopyrs1.core.raster.read import check_skip_conditions
 from canopyrs1.core.raster.resampling import get_resampled_georef
 from canopyrs1.core.tables.imagery import Sources, Tiles
@@ -172,7 +172,7 @@ def get_pixel_grids(
 
     # make the main grid: the main source's pixels at the requested resolution
     main_resolution = ground_resolution[main_source] if has_one_per_source else ground_resolution
-    with rasterio.open(sources.get_disk_paths()[main_source]) as src:
+    with open_raster(sources.get_disk_paths()[main_source]) as src:
         main_grid = get_resampled_georef(
             src,
             ground_resolution=main_resolution,

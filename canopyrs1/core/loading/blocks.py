@@ -15,15 +15,15 @@ from itertools import product
 
 import numpy as np
 import pandas as pd
-import rasterio
 from affine import Affine
-from rasterio.io import DatasetReader
 from rasterio.windows import Window
 from rasterio.windows import union as get_window_around
 
 from canopyrs1.core.constants import Col
 from canopyrs1.core.geometry.georef import Georef, window_georef
-from canopyrs1.core.raster.read import get_alpha_band, read_window
+from canopyrs1.core.loading.read_image import get_bands_to_read
+from canopyrs1.core.raster.open import open_raster
+from canopyrs1.core.raster.read import read_window
 from canopyrs1.core.tables.imagery import Imagery
 
 # The width and height of a block, in pixels of the images, so after resampling. For a raster stored
@@ -125,7 +125,7 @@ def _get_block_shape(located: pd.DataFrame) -> tuple[int, int]:
     if len(located) == 1:
         return windows.iloc[0].height, images_width
 
-    with rasterio.open(located[Col.PATH].iloc[0]) as src:
+    with open_raster(located[Col.PATH].iloc[0]) as src:
         file_height, file_width = src.block_shapes[0]
         is_in_strips = file_width == src.width
     height = max(BLOCK_SIZE, file_height)
@@ -219,14 +219,13 @@ def plan_reads(images: Imagery) -> list[ImageToRead]:
     return [ImageToRead(row, located[_WINDOW][row], blocks_of_image[row]) for row in order]
 
 
-def read_block(src: DatasetReader, block: Block) -> np.ndarray:
-    """Return the pixels of ``block``, read from its open file ``src``: its bands, followed by the
-    alpha band if it is needed and the file has one."""
-    bands = list(block.bands)
-    alpha_band = get_alpha_band(src) if block.needs_alpha else None
-    if alpha_band is not None:
-        bands.append(alpha_band)
-    return read_window(src, block.georef, bands)
+def read_block(block: Block) -> np.ndarray:
+    """Return the pixels of ``block``: its bands, followed by the alpha band if it is needed and the
+    file has one. The file is only open for this block: keeping it open for the next ones isn't
+    faster, as blocks are large, and takes more memory."""
+    with open_raster(block.path) as src:
+        bands = get_bands_to_read(src, block.bands, block.needs_alpha)
+        return read_window(src, block.georef, bands)
 
 
 def _get_slices(part: Window, window: Window) -> tuple[slice, slice]:
