@@ -17,7 +17,8 @@ from canopyrs1.core.constants import Col
 from canopyrs1.core.loading import blocks, loader
 from canopyrs1.core.loading.blocks import plan_reads
 from canopyrs1.core.loading.loader import ImageLoader
-from canopyrs1.core.loading.read_image import read_image
+from canopyrs1.core.loading.prepare_image import get_bands_to_read, prepare_image
+from canopyrs1.core.raster.read import read_window
 from canopyrs1.core.tables.imagery import Sources, Tiles
 from canopyrs1.core.tables.objects import Objects
 from canopyrs1.core.tiling.crops import object_crops
@@ -46,17 +47,27 @@ def _cut(rasters, tile_size=64, tile_overlap=0.5, **options):
     return grid_tiles(sources, tile_size=tile_size, tile_overlap=tile_overlap, **options)
 
 
-def _check_same_as_read_image(images, **options):
-    """Check that the loader gives each image once, with the pixels given by ``read_image``."""
-    loaded = dict(ImageLoader(images, **options))
-    assert sorted(loaded) == list(range(len(images)))
+def _read_one_by_one(images):
+    """Return each image, read on its own and prepared, by its row number."""
+    pixels = {}
     for row, image in images.df.iterrows():
         with rasterio.open(images.get_disk_paths()[row]) as src:
-            expected = read_image(src, image, images.df.crs)
-        if expected is None:
-            assert loaded[row] is None
+            bands = get_bands_to_read(src, image[Col.BANDS], needs_alpha=True)
+            own_pixels = read_window(src, image[Col.GEOREF], bands)
+        pixels[row] = prepare_image(own_pixels, image, images.df.crs)
+    return pixels
+
+
+def _check_same_as_one_by_one(images, **options):
+    """Check that the loader gives each image once, with the same pixels as read on its own."""
+    loaded = list(ImageLoader(images, **options))
+    assert sorted(row for row, _ in loaded) == list(range(len(images)))
+    expected = _read_one_by_one(images)
+    for row, pixels in loaded:
+        if expected[row] is None:
+            assert pixels is None
         else:
-            np.testing.assert_array_equal(loaded[row], expected)
+            np.testing.assert_array_equal(pixels, expected[row])
 
 
 @pytest.fixture
@@ -96,10 +107,10 @@ def opened_files(monkeypatch):
 
 @pytest.mark.parametrize("n_reading_threads, n_preprocessing_threads", [(1, 1), (8, 4), (3, 8)])
 @pytest.mark.parametrize("n_images_ahead", [0, 1, 16, 1000])
-def test_the_images_are_those_of_read_image(
+def test_the_images_are_the_same_as_read_one_by_one(
     rgb_raster, n_reading_threads, n_preprocessing_threads, n_images_ahead
 ):
-    _check_same_as_read_image(
+    _check_same_as_one_by_one(
         _cut(rgb_raster, tile_overlap=0.75),
         n_reading_threads=n_reading_threads,
         n_preprocessing_threads=n_preprocessing_threads,
@@ -108,7 +119,7 @@ def test_the_images_are_those_of_read_image(
 
 
 def test_a_low_memory_limit_does_not_change_the_images(rgb_raster):
-    _check_same_as_read_image(_cut(rgb_raster), max_mb=SMALL_SECTIONS)
+    _check_same_as_one_by_one(_cut(rgb_raster), max_mb=SMALL_SECTIONS)
 
 
 @pytest.mark.parametrize("max_mb", [NO_SECTIONS, SMALL_SECTIONS])
@@ -116,7 +127,7 @@ def test_images_with_an_aoi_and_skip_conditions(rgba_raster, max_mb):
     tiles = _cut(rgba_raster, skip_conditions=SKIP_HALF_EMPTY)
     aoi = gpd.GeoDataFrame(geometry=[box(0, 100, 200, 256)], crs="EPSG:32618")
     tiles = assign_to_aois(tiles, load_aois({"train": aoi}, tiles.df.crs))
-    _check_same_as_read_image(tiles, max_mb=max_mb)
+    _check_same_as_one_by_one(tiles, max_mb=max_mb)
     # Some are skipped, and some aren't.
     skipped = [pixels is None for _, pixels in ImageLoader(tiles)]
     assert any(skipped) and not all(skipped)
@@ -125,13 +136,13 @@ def test_images_with_an_aoi_and_skip_conditions(rgba_raster, max_mb):
 def test_images_with_their_bands_in_another_order(rgba_raster):
     tiles = _cut(rgba_raster, skip_conditions=SKIP_HALF_EMPTY)
     tiles.df[Col.BANDS] = [[3, 1]] * len(tiles)
-    _check_same_as_read_image(tiles)
+    _check_same_as_one_by_one(tiles)
 
 
 @pytest.mark.parametrize("max_mb", [NO_SECTIONS, SMALL_SECTIONS])
 def test_several_dates(rgb_raster, rgba_raster, max_mb):
     tiles = _cut([rgb_raster, rgba_raster])
-    _check_same_as_read_image(tiles, max_mb=max_mb)
+    _check_same_as_one_by_one(tiles, max_mb=max_mb)
     # The dates of a tile follow each other.
     ids = [tiles.df[Col.TILE_ID][row] for row, _ in ImageLoader(tiles, max_mb=max_mb)]
     assert ids[::2] == ids[1::2]
@@ -147,11 +158,11 @@ def test_crops(rgb_raster, max_mb):
         geometry=trees, geom_kind="box", crs="EPSG:32618", columns={Col.TILE_ID: 0}
     )
     crops, _ = object_crops(objects, tiles, sources, tile_size=32)
-    _check_same_as_read_image(crops, max_mb=max_mb)
+    _check_same_as_one_by_one(crops, max_mb=max_mb)
 
 
 def test_the_images_of_a_folder(tiles_dir):
-    _check_same_as_read_image(Tiles.from_image_dir(tiles_dir))
+    _check_same_as_one_by_one(Tiles.from_image_dir(tiles_dir))
 
 
 def test_a_table_without_images(rgb_raster):

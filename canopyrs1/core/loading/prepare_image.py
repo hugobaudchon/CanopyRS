@@ -1,6 +1,5 @@
-"""Reading the pixels of one tile or crop, and preparing them: the pixels outside its AOI become
-black, and it is skipped if it is mostly empty. The image loader prepares its images in the same
-way (see ``prepare_image``)."""
+"""Preparing the pixels of a tile or crop once they are read: those outside its AOI become black,
+and it is skipped if it is mostly empty."""
 
 from collections.abc import Sequence
 
@@ -10,7 +9,7 @@ from rasterio.io import DatasetReader
 
 from canopyrs1.core.aoi.assign import get_usable_mask
 from canopyrs1.core.constants import Col
-from canopyrs1.core.raster.read import get_alpha_band, read_window, should_skip
+from canopyrs1.core.raster.read import get_alpha_band, should_skip
 from canopyrs1.core.types import CRSLike
 
 
@@ -58,31 +57,3 @@ def prepare_image(
         return None
     n_bands = len(image[Col.BANDS])
     return pixels[:n_bands]
-
-
-def read_image(
-    src: DatasetReader,
-    image: pd.Series,
-    crs: CRSLike | None,
-    *,
-    all_bands: bool = False,
-) -> np.ndarray | None:
-    """Return the pixels of ``image``, as an array of shape (bands, height, width), or None if it is
-    to be skipped. The pixels outside its AOI, if it has one, are black.
-
-    An image is only skipped if it has ``skip_conditions`` (see ``should_skip``). Its ``bands``,
-    and the file's alpha band if it has one, decide whether a pixel is empty.
-
-    - ``src``: the open raster file to read the image from.
-    - ``image``: a row of a tiles or crops table, and ``crs`` the CRS of that table.
-    - ``all_bands``: return every band of the file, instead of only the image's ``bands``."""
-    bands = get_bands_to_read(src, image[Col.BANDS], needs_alpha=_has_skip_conditions(image))
-    if not all_bands:
-        pixels = read_window(src, image[Col.GEOREF], bands)
-        return prepare_image(pixels, image, crs)
-
-    # read every band, but only check the image's own to skip it
-    pixels = read_window(src, image[Col.GEOREF])
-    _black_out_outside_aoi(pixels, image, crs)
-    own_pixels = pixels[[band - 1 for band in bands]]
-    return None if _is_skipped(own_pixels, image) else pixels

@@ -1,3 +1,7 @@
+import threading
+import time
+import weakref
+
 import geopandas as gpd
 import numpy as np
 import pytest
@@ -9,7 +13,9 @@ from shapely.geometry import box
 from canopyrs1.core.aoi.assign import assign_to_aois
 from canopyrs1.core.aoi.load import load_aois
 from canopyrs1.core.constants import Col
+from canopyrs1.core.loading import blocks, loader
 from canopyrs1.core.tables.imagery import Sources, Tiles
+from canopyrs1.core.tiling import write_tiles as write_tiles_module
 from canopyrs1.core.tiling.grid import grid_tiles
 from canopyrs1.core.tiling.write_tiles import write_tiles
 
@@ -134,6 +140,52 @@ def test_empty_tiles_are_skipped(rgba_raster, tmp_path):
         assert src.count == 4 and src.colorinterp[3] == ColorInterp.alpha
 
 
+def _write_four_bands(path, colours, fourth_band, is_alpha):
+    """Write a raster with its left half in ``colours`` and ``fourth_band``, and its right half
+    full of 120, and return its path."""
+    pixels = np.full((4, 256, 256), 120, dtype=np.uint8)
+    pixels[:3, :, :128] = colours
+    pixels[3, :, :128] = fourth_band
+    _write_raster(path, pixels)
+    with rasterio.open(path, "r+") as dst:
+        fourth = ColorInterp.alpha if is_alpha else ColorInterp.undefined
+        dst.colorinterp = [ColorInterp.red, ColorInterp.green, ColorInterp.blue, fourth]
+    return path
+
+
+@pytest.mark.parametrize(
+    "colours, fourth_band, is_alpha",
+    [
+        (0, 90, False),  # black, whatever is in the infrared band
+        (0, 255, True),  # black and opaque
+        (90, 0, True),  # transparent
+    ],
+)
+def test_only_the_tile_s_bands_and_alpha_decide_if_it_is_skipped(
+    tmp_path, colours, fourth_band, is_alpha
+):
+    raster = _write_four_bands(tmp_path / "four.tif", colours, fourth_band, is_alpha)
+    tiles = _tiles(raster, skip_conditions=SKIP_HALF_EMPTY)
+    written = write_tiles(tiles, tmp_path / "tiles")
+    assert list(written.df[Col.TILE_ID]) == [1, 3]
+
+
+def test_a_tile_isn_t_skipped_for_a_band_it_doesn_t_use(tmp_path):
+    # The fourth band is empty, but it isn't an alpha band.
+    raster = _write_four_bands(tmp_path / "four.tif", colours=90, fourth_band=0, is_alpha=False)
+    tiles = _tiles(raster, skip_conditions=SKIP_HALF_EMPTY)
+    assert len(write_tiles(tiles, tmp_path / "tiles")) == 4
+
+
+def test_every_band_is_written_in_the_order_of_the_source(rgba_raster, tmp_path):
+    tiles = grid_tiles(Sources.from_paths(rgba_raster, bands=[3, 1]), tile_size=128)
+    written = write_tiles(tiles, tmp_path / "tiles")
+    np.testing.assert_array_equal(
+        _read(written.df[Col.PATH][1]), _read(rgba_raster)[:, :128, 128:]
+    )
+    assert list(written.df[Col.BANDS]) == [[3, 1]] * 4
+
+
 def test_no_tile_is_skipped_by_default(rgba_raster, tmp_path):
     assert len(write_tiles(_tiles(rgba_raster), tmp_path / "tiles")) == 4
 
@@ -190,6 +242,87 @@ def test_sources_with_the_same_file_name(rgb_raster, tmp_path):
     sources = Sources.from_paths([rgb_raster, later], timestamp=[2024, 2025])
     with pytest.raises(ValueError, match="written to the same file"):
         write_tiles(grid_tiles(sources, tile_size=128), tmp_path / "tiles")
+
+
+# =============================================================================
+# Reading and writing at the same time
+# =============================================================================
+
+
+@pytest.fixture
+def small_blocks(monkeypatch):
+    monkeypatch.setattr(blocks, "BLOCK_SIZE", 40)
+    monkeypatch.setattr(blocks, "MIN_BLOCK_HEIGHT", 40)
+
+
+@pytest.mark.parametrize("n_workers", [1, 8])
+def test_overlapping_tiles_read_in_blocks(rgb_raster, tmp_path, small_blocks, n_workers):
+    # Tiles of 64 pixels, every 16 pixels: the last ones go past the edges, where it is black.
+    tiles = _tiles(rgb_raster, tile_size=64, tile_overlap=0.75)
+    written = write_tiles(tiles, tmp_path / "tiles", n_workers=n_workers)
+    assert list(written.df[Col.TILE_ID]) == list(range(16 * 16))
+    source = np.pad(_read(rgb_raster), ((0, 0), (0, 64), (0, 64)))
+    for tile_id, path in zip(written.df[Col.TILE_ID], written.df[Col.PATH]):
+        row, col = 16 * (tile_id // 16), 16 * (tile_id % 16)
+        np.testing.assert_array_equal(_read(path), source[:, row : row + 64, col : col + 64])
+
+
+def test_each_block_is_read_once(rgb_raster, tmp_path, small_blocks, monkeypatch):
+    read_blocks = []
+    read_block = loader.read_block
+
+    def read_and_remember(block):
+        read_blocks.append(block.window)
+        return read_block(block)
+
+    monkeypatch.setattr(loader, "read_block", read_and_remember)
+    write_tiles(_tiles(rgb_raster, tile_size=64, tile_overlap=0.75), tmp_path / "tiles")
+    # The tiles cover 304 rows, in blocks of 40.
+    assert len(read_blocks) == len(set(read_blocks)) == 8
+
+
+def test_tiles_already_written_are_read_from_their_source(rgb_raster, tmp_path):
+    written = write_tiles(_tiles(rgb_raster), tmp_path / "first")
+    for path in written.df[Col.PATH]:
+        _write_raster(path, np.zeros((3, 128, 128), dtype=np.uint8))
+    again = write_tiles(written, tmp_path / "second")
+    np.testing.assert_array_equal(
+        _read(again.df[Col.PATH][1]), _read(rgb_raster)[:, :128, 128:]
+    )
+
+
+def test_few_tiles_are_in_memory_when_writing_is_slow(rgb_raster, tmp_path, monkeypatch):
+    arrays = []
+    most_in_memory = []
+    assemble_image = loader.assemble_image
+    write_raster = write_tiles_module.write_raster
+
+    def assemble_and_remember(*args):
+        pixels = assemble_image(*args)
+        arrays.append(weakref.ref(pixels))
+        return pixels
+
+    def write_slowly(*args, **options):
+        time.sleep(0.005)
+        most_in_memory.append(sum(array() is not None for array in arrays))
+        return write_raster(*args, **options)
+
+    monkeypatch.setattr(loader, "assemble_image", assemble_and_remember)
+    monkeypatch.setattr(write_tiles_module, "write_raster", write_slowly)
+    written = write_tiles(_tiles(rgb_raster, tile_size=16), tmp_path / "tiles", n_workers=2)
+    assert len(written) == 256
+    # The 16 images the loader has ahead, the 4 waiting to be written, and a few being used.
+    assert max(most_in_memory) <= 24
+
+
+def test_an_error_while_writing_stops_everything(rgb_raster, tmp_path, monkeypatch):
+    def fail(*args, **options):
+        raise OSError("the disk is full")
+
+    monkeypatch.setattr(write_tiles_module, "write_raster", fail)
+    with pytest.raises(OSError, match="the disk is full"):
+        write_tiles(_tiles(rgb_raster, tile_size=16), tmp_path / "tiles")
+    assert not any("ThreadPoolExecutor" in thread.name for thread in threading.enumerate())
 
 
 # =============================================================================

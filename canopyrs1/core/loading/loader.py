@@ -27,7 +27,7 @@ from canopyrs1.core.loading.blocks import (
     plan_reads,
     read_block,
 )
-from canopyrs1.core.loading.read_image import prepare_image
+from canopyrs1.core.loading.prepare_image import prepare_image
 from canopyrs1.core.tables.imagery import Imagery
 from canopyrs1.core.types import CRSLike
 
@@ -48,9 +48,9 @@ def _preprocess(
 class ImageLoader:
     """Yields each image of a table with its row number: ``for row, pixels in ImageLoader(tiles)``.
 
-    The pixels are the same as those of ``read_image``: an array of shape (bands, height, width) in
-    the raster's dtype, or None if the image is to be skipped. The images don't come in the order of
-    the table, but in the order that is the fastest to read, which is always the same.
+    The pixels are an array of shape (bands, height, width) in the raster's dtype, black outside the
+    image's AOI, or None if the image is to be skipped. The images don't come in the order of the
+    table, but in the order that is the fastest to read, which is always the same.
 
     The loader only needs a table and opens the files itself. To share the work between processes,
     give each its own part of the table and its own loader."""

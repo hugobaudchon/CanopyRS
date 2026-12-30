@@ -190,7 +190,7 @@ class Tiles(Imagery):
     (a date, a modality), and these rows share its ``tile_id``.
 
     A row with ``skip_conditions`` hasn't been checked yet: the step that reads its pixels drops
-    it if it is to be skipped (see ``read_image``)."""
+    it if it is to be skipped (see ``should_skip``)."""
 
     id_column = Col.TILE_ID
     view_columns = (Col.SOURCE_ID, Col.TIMESTAMP, Col.MODALITY)

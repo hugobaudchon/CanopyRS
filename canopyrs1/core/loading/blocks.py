@@ -21,7 +21,7 @@ from rasterio.windows import union as get_window_around
 
 from canopyrs1.core.constants import Col
 from canopyrs1.core.geometry.georef import Georef, window_georef
-from canopyrs1.core.loading.read_image import get_bands_to_read
+from canopyrs1.core.loading.prepare_image import get_bands_to_read
 from canopyrs1.core.raster.open import open_raster
 from canopyrs1.core.raster.read import read_window
 from canopyrs1.core.tables.imagery import Imagery
