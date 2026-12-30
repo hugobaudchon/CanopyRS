@@ -58,7 +58,7 @@ PATHS = [
 @pytest.mark.parametrize("path", PATHS)
 def test_product_name(path):
     expected = validate_and_convert_product_name(strip_all_extensions_and_path(path))
-    assert Names.product_name(path) == expected
+    assert Names.get_product_name(path) == expected
 
 
 def test_tile_names():
@@ -81,7 +81,7 @@ def test_tile_names():
             **resolution,
         )
         expected = TileNameConvention.create_name(product_name=product, **kwargs)
-        assert Names.tile(product, **kwargs) == expected
+        assert Names.get_tile_name(product, **kwargs) == expected
 
 
 def test_other_names():
@@ -90,7 +90,7 @@ def test_other_names():
         old_gpkg = GeoPackageNameConvention.create_name(product, fold, **resolution)
         old_aoi_gpkg = AoiGeoPackageConvention.create_name(product, fold, **resolution)
         old_aoi_image = AoiTilesImageConvention.create_name(product, **resolution)
-        assert Names.coco(product, fold, **resolution) == old_coco
-        assert Names.gpkg(product, fold, **resolution) == old_gpkg
-        assert Names.aoi_gpkg(product, fold, **resolution) == old_aoi_gpkg
-        assert Names.aoi_tiles_image(product, **resolution) == old_aoi_image
+        assert Names.get_coco_name(product, fold, **resolution) == old_coco
+        assert Names.get_gpkg_name(product, fold, **resolution) == old_gpkg
+        assert Names.get_aoi_gpkg_name(product, fold, **resolution) == old_aoi_gpkg
+        assert Names.get_aoi_tiles_image_name(product, **resolution) == old_aoi_image

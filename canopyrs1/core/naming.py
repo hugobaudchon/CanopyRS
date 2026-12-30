@@ -42,11 +42,12 @@ class NameConvention:
         """Return ``name`` cleaned up to be used in file names: lowercase, with spaces and dashes
         turned into single underscores, and no underscore at either end. Raises a ValueError if it
         then holds anything other than letters, digits and underscores."""
-        cleaned = re.sub(r"_+", "_", name.replace(" ", "_").replace("-", "_").lower()).strip("_")
+        cleaned = re.sub(r"[ _-]+", "_", name.lower())
+        cleaned = cleaned.strip("_")
         return _check(cleaned, _PRODUCT_NAME, f"The product name {name!r}, cleaned up to")
 
     @staticmethod
-    def product_name(path: PathLike) -> str:
+    def get_product_name(path: PathLike) -> str:
         """Return the product name of the file at ``path``: its file name without its folder and
         without any of its extensions ("a/b/ortho.cog.tif" gives "ortho"), cleaned up."""
         name = Path(path).name
@@ -61,7 +62,7 @@ class NameConvention:
         return _check(aoi, _WORD, "The AOI")
 
     @staticmethod
-    def resolution_tag(
+    def get_resolution_tag(
         scale_factor: float | None = None,
         ground_resolution: float | None = None,
     ) -> str:
@@ -75,7 +76,7 @@ class NameConvention:
         return "sf1p0"
 
     @staticmethod
-    def tile(
+    def get_tile_name(
         product_name: str,
         *,
         col: int,
@@ -93,12 +94,13 @@ class NameConvention:
         Example: "ortho_tile_train_gr0p045_1024_0_1024_1024_3.tif"."""
         _check(product_name, _PRODUCT_NAME, "The product name")
         aoi = NameConvention.check_aoi(aoi) if aoi is not None else "noaoi"
-        tag = NameConvention.resolution_tag(scale_factor, ground_resolution)
-        numbers = "_".join(str(int(n)) for n in (col, row, width, height, tile_id))
+        tag = NameConvention.get_resolution_tag(scale_factor, ground_resolution)
+        numbers = [col, row, width, height, tile_id]
+        numbers = "_".join(str(int(number)) for number in numbers)
         return f"{product_name}_tile_{aoi}_{tag}_{numbers}.tif"
 
     @staticmethod
-    def coco(
+    def get_coco_name(
         product_name: str,
         fold: str,
         *,
@@ -108,11 +110,11 @@ class NameConvention:
         """Return the file name of the COCO file of one fold: "ortho_coco_gr0p045_train.json"."""
         _check(product_name, _PRODUCT_NAME, "The product name")
         _check(fold, _WORD, "The fold")
-        tag = NameConvention.resolution_tag(scale_factor, ground_resolution)
+        tag = NameConvention.get_resolution_tag(scale_factor, ground_resolution)
         return f"{product_name}_coco_{tag}_{fold}.json"
 
     @staticmethod
-    def gpkg(
+    def get_gpkg_name(
         product_name: str,
         fold: str,
         *,
@@ -123,11 +125,11 @@ class NameConvention:
         ``fold`` is "finalpreds": "ortho_gr0p045_finalpreds.gpkg"."""
         _check(product_name, _PRODUCT_NAME, "The product name")
         _check(fold, _WORD, "The fold")
-        tag = NameConvention.resolution_tag(scale_factor, ground_resolution)
+        tag = NameConvention.get_resolution_tag(scale_factor, ground_resolution)
         return f"{product_name}_{tag}_{fold}.gpkg"
 
     @staticmethod
-    def aoi_gpkg(
+    def get_aoi_gpkg_name(
         product_name: str,
         aoi: str,
         *,
@@ -138,11 +140,11 @@ class NameConvention:
         "ortho_aoi_gr0p045_train.gpkg"."""
         _check(product_name, _PRODUCT_NAME, "The product name")
         NameConvention.check_aoi(aoi)
-        tag = NameConvention.resolution_tag(scale_factor, ground_resolution)
+        tag = NameConvention.get_resolution_tag(scale_factor, ground_resolution)
         return f"{product_name}_aoi_{tag}_{aoi}.gpkg"
 
     @staticmethod
-    def aoi_tiles_image(
+    def get_aoi_tiles_image_name(
         product_name: str,
         *,
         scale_factor: float | None = None,
@@ -151,5 +153,5 @@ class NameConvention:
         """Return the file name of the picture showing which tiles are in which AOI:
         "ortho_aoistiles_gr0p045.png"."""
         _check(product_name, _PRODUCT_NAME, "The product name")
-        tag = NameConvention.resolution_tag(scale_factor, ground_resolution)
+        tag = NameConvention.get_resolution_tag(scale_factor, ground_resolution)
         return f"{product_name}_aoistiles_{tag}.png"

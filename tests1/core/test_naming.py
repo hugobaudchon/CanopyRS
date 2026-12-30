@@ -41,7 +41,7 @@ PRODUCT_NAMES = [
 
 @pytest.mark.parametrize("path, product_name", PRODUCT_NAMES)
 def test_product_name(path, product_name):
-    assert Names.product_name(path) == product_name
+    assert Names.get_product_name(path) == product_name
 
 
 RESOLUTION_TAGS = [
@@ -56,7 +56,7 @@ RESOLUTION_TAGS = [
 
 @pytest.mark.parametrize("scale_factor, ground_resolution, tag", RESOLUTION_TAGS)
 def test_resolution_tag(scale_factor, ground_resolution, tag):
-    assert Names.resolution_tag(scale_factor, ground_resolution) == tag
+    assert Names.get_resolution_tag(scale_factor, ground_resolution) == tag
 
 
 # =============================================================================
@@ -65,7 +65,7 @@ def test_resolution_tag(scale_factor, ground_resolution, tag):
 
 
 def test_tile():
-    name = Names.tile(
+    name = Names.get_tile_name(
         "20240131_zf2block4_ms_m3m_rgb",
         col=2220,
         row=3108,
@@ -80,29 +80,31 @@ def test_tile():
 
 def test_tile_edge_cases():
     # The first tile has id 0; a tile may start past the raster's top-left edge; no AOI is "noaoi".
-    name = Names.tile("ortho", col=-512, row=-8, width=4, height=4, tile_id=0)
+    name = Names.get_tile_name("ortho", col=-512, row=-8, width=4, height=4, tile_id=0)
     assert name == "ortho_tile_noaoi_sf1p0_-512_-8_4_4_0.tif"
 
 
 def test_coco_and_gpkg():
-    coco = Names.coco("20240131_zf2block4_ms_m3m_rgb", "test", ground_resolution=0.045)
+    coco = Names.get_coco_name("20240131_zf2block4_ms_m3m_rgb", "test", ground_resolution=0.045)
     assert coco == SELVAMASK_COCO
-    gpkg = Names.gpkg("ortho", "finalpreds", ground_resolution=0.045)
+    gpkg = Names.get_gpkg_name("ortho", "finalpreds", ground_resolution=0.045)
     assert gpkg == "ortho_gr0p045_finalpreds.gpkg"
-    assert Names.gpkg("ortho", "finalpreds") == "ortho_sf1p0_finalpreds.gpkg"
+    assert Names.get_gpkg_name("ortho", "finalpreds") == "ortho_sf1p0_finalpreds.gpkg"
 
 
 def test_aoi_names():
-    assert Names.aoi_gpkg("ortho", "valid", scale_factor=0.5) == "ortho_aoi_sf0p5_valid.gpkg"
-    assert Names.aoi_tiles_image("ortho", ground_resolution=0.045) == "ortho_aoistiles_gr0p045.png"
+    gpkg = Names.get_aoi_gpkg_name("ortho", "valid", scale_factor=0.5)
+    assert gpkg == "ortho_aoi_sf0p5_valid.gpkg"
+    image = Names.get_aoi_tiles_image_name("ortho", ground_resolution=0.045)
+    assert image == "ortho_aoistiles_gr0p045.png"
 
 
 AMBIGUOUS_NAMES = [
-    lambda: Names.tile("ortho", col=0, row=0, width=4, height=4, tile_id=1, aoi="train_1"),
-    lambda: Names.coco("ortho", "train_2"),
-    lambda: Names.gpkg("ortho", "final-preds"),
-    lambda: Names.aoi_gpkg("ortho", ""),
-    lambda: Names.coco("Not Cleaned", "train"),
+    lambda: Names.get_tile_name("ortho", col=0, row=0, width=4, height=4, tile_id=1, aoi="train_1"),
+    lambda: Names.get_coco_name("ortho", "train_2"),
+    lambda: Names.get_gpkg_name("ortho", "final-preds"),
+    lambda: Names.get_aoi_gpkg_name("ortho", ""),
+    lambda: Names.get_coco_name("Not Cleaned", "train"),
 ]
 
 
