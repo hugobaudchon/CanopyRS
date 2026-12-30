@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from shapely.geometry import MultiPolygon, Point, box
 
-from canopyrs1.core.constants import Col, GeomKind
+from canopyrs1.core.constants import ALL_DATES, Col, GeomKind
 from canopyrs1.core.io.gpkg import write_gpkg
 from canopyrs1.core.tables.imagery import Tiles
 from canopyrs1.core.tables.objects import Objects
@@ -40,6 +40,13 @@ def test_objects_written_and_read_back(tmp_path):
     assert list(back.df[Col.DETECTOR_SCORE]) == [0.9, 0.8, 0.7]
     for got, expected in zip(back.df.geometry, objects.df.geometry):
         assert got.equals(expected)
+
+
+@pytest.mark.parametrize("timestamps", [[ALL_DATES] * 3, ["2024-06-13", ALL_DATES, "2025-06-13"]])
+def test_dates_are_written_and_read_back(timestamps, tmp_path):
+    objects = _objects().select(range(3), columns={Col.TIMESTAMP: timestamps})
+    path = write_gpkg(objects.df, tmp_path / "objects.gpkg")
+    assert list(Objects.from_file(path).df[Col.TIMESTAMP]) == timestamps
 
 
 def test_lists_dicts_and_arrays_are_written_as_json(tmp_path):

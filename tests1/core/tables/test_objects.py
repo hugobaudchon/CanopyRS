@@ -2,11 +2,11 @@ import geopandas as gpd
 import pytest
 from shapely.geometry import LineString, Point, box
 
-from canopyrs1.core.constants import Col, GeomKind
+from canopyrs1.core.constants import ALL_DATES, Col, GeomKind
 from canopyrs1.core.geometry.georef import make_georef, resize_georef, window_georef
 from canopyrs1.core.tables.contracts import Need
 from canopyrs1.core.tables.imagery import Crops, Tiles
-from canopyrs1.core.tables.objects import Objects
+from canopyrs1.core.tables.objects import OBJECT_ROW, TILE_ROW, Objects
 
 
 def _boxes():
@@ -237,6 +237,55 @@ def test_tiles_of_a_raster_without_a_crs():
     assert not objects.has_crs and _same(objects.df.geometry[0], box(100, 100, 110, 110))
     in_raster = box(1124, 612, 1134, 622)
     assert _same(objects.get_geometry_in_tile_coords(tiles)[0], in_raster)
+
+
+# =============================================================================
+# The tile rows of each object
+# =============================================================================
+
+
+def _on_dated_tiles(timestamp):
+    """Return (objects, tiles): objects with ``timestamp`` on tile 7, and tile 3, seen only in
+    2024, then tile 7, seen in 2024 and 2025."""
+    tiles = Tiles.build(
+        georef=[ZONE_18] * 3,
+        timestamp=[2024, 2024, 2025],
+        columns={Col.TILE_ID: [3, 7, 7]},
+    )
+    objects = Objects.build(
+        geometry=[box(700010, 5039989, 700011, 5039990)] * len(timestamp),
+        geom_kind=GeomKind.BOX,
+        crs="EPSG:32618",
+        tile_id=7,
+        columns={Col.TIMESTAMP: timestamp},
+    )
+    return objects, tiles
+
+
+def test_objects_are_on_the_rows_of_their_date():
+    objects, tiles = _on_dated_tiles([2025, ALL_DATES, 2024])
+    matches = objects.match_tile_rows(tiles)
+    assert list(matches[OBJECT_ROW]) == [0, 1, 1, 2]
+    assert list(matches[TILE_ROW]) == [2, 1, 2, 1]
+
+
+@pytest.mark.parametrize("timestamp", [None, 2024, ALL_DATES])
+def test_a_date_can_be_missing_when_the_tiles_have_only_one(timestamp):
+    objects, tiles = _on_dated_tiles([timestamp])
+    matches = objects.match_tile_rows(tiles.select([0, 1]))
+    assert list(matches[TILE_ROW]) == [1]
+
+
+def test_a_missing_date_is_refused_when_the_tiles_have_several():
+    objects, tiles = _on_dated_tiles([2024, None])
+    with pytest.raises(ValueError, match="The tiles have several dates"):
+        objects.check_dates(tiles)
+
+
+def test_a_date_that_the_tile_doesn_t_have_is_refused():
+    objects, tiles = _on_dated_tiles([2024, 1999])
+    with pytest.raises(ValueError, match="a timestamp that none of their tile's rows has"):
+        objects.check_dates(tiles)
 
 
 # =============================================================================

@@ -17,12 +17,10 @@ from canopyrs1.core.constants import Col
 from canopyrs1.core.geometry.georef import Georef, crs_to_pixel, get_pixel_footprint, window_georef
 from canopyrs1.core.geometry.shapes import get_largest_part
 from canopyrs1.core.tables.imagery import Crops, Sources, Tiles
-from canopyrs1.core.tables.objects import Objects
+from canopyrs1.core.tables.objects import OBJECT_ROW, TILE_ROW, Objects
 from canopyrs1.core.tiling.grid import get_georefs_on_sources, get_pixel_grid
 
-# Columns only used while cutting the crops: they are in none of the tables returned.
-_OBJECT_ROW = "object_row"
-_OBJECT_TIMESTAMP = "object_timestamp"
+# A column only used while cutting the crops: it is in none of the tables returned.
 _SHARE_INSIDE = "share_inside"
 
 
@@ -45,41 +43,28 @@ def _check_sizes(
 
 
 def _match_objects_with_tiles(objects: Objects, tiles: Tiles) -> gpd.GeoDataFrame:
-    """Return one row per object and row of its tile, with the object's geometry and row number,
-    and the tile's columns. An object with a ``timestamp`` is only matched with its tile's rows of
-    that date. Raises a ValueError if an object has no match."""
-    objects.check_ids(tiles)
-
+    """Return one row per match of ``Objects.match_tile_rows``, with the object's geometry and row
+    number, and the columns of the tile's row."""
     # objects without a CRS are in their tile's pixels: move them to the coordinates of its file
     if objects.has_crs and tiles.has_crs:
         geometry = objects.df.geometry
     else:
         geometry = objects.get_geometry_in_tile_coords(tiles)
 
-    object_columns = gpd.GeoDataFrame(
-        {
-            _OBJECT_ROW: range(len(objects)),
-            _OBJECT_TIMESTAMP: objects.df.get(Col.TIMESTAMP),
-            Col.TILE_ID: objects.df[Col.TILE_ID],
-        },
-        geometry=geometry,
-    )
+    # put the tile's columns and the object's geometry side by side
+    matches = objects.match_tile_rows(tiles)
     tile_columns = tiles.df.drop(columns=[Col.GEOMETRY, Col.GEOREF])
-    matches = object_columns.merge(tile_columns, on=Col.TILE_ID)
-
-    has_no_date = matches[_OBJECT_TIMESTAMP].isna()
-    has_same_date = matches[_OBJECT_TIMESTAMP] == matches[Col.TIMESTAMP]
-    matches = matches[has_no_date | has_same_date]
-    if matches[_OBJECT_ROW].nunique() < len(objects):
-        raise ValueError("Some objects have a timestamp that none of their tile's rows has")
-    return matches
+    rows = tile_columns.iloc[matches[TILE_ROW]].reset_index(drop=True)
+    rows[OBJECT_ROW] = matches[OBJECT_ROW]
+    object_shapes = geometry.iloc[matches[OBJECT_ROW]].reset_index(drop=True)
+    return gpd.GeoDataFrame(rows, geometry=object_shapes)
 
 
 def _split_by_file(matches: gpd.GeoDataFrame) -> list[tuple[Sources, gpd.GeoDataFrame]]:
     """Return the rows of ``matches`` cut from each file, with that file as their only source: the
     ``source_path`` of their tile, or else its own file. This is for tiles without sources, such
     as a folder of images."""
-    if Col.SOURCE_ID in matches.columns or matches[_OBJECT_ROW].duplicated().any():
+    if Col.SOURCE_ID in matches.columns or matches[OBJECT_ROW].duplicated().any():
         raise ValueError(
             "Tiles with a source_id, or with several rows, need the sources they were cut from"
         )
@@ -179,9 +164,9 @@ def object_crops(
     pixel is read here. If there are no objects, both tables are empty.
 
     Each crop is centred on its object (on its largest part, if it has several). It has one row
-    per source of its object's tile (only those of the object's ``timestamp``, if it has one),
-    and these rows share its ``crop_id``: as for tiles, the same ground at each source's own pixel
-    size. A crop is cut from the source files, so it can reach past the edges of the tile.
+    per source its object is seen on (see ``Objects.match_tile_rows``). These rows share its
+    ``crop_id``: as for tiles, they are the same ground at each source's own pixel size. A crop is
+    cut from the source files, so it can reach past the edges of the tile.
 
     - ``objects``, ``tiles``: the objects to cut crops around, and the tiles they are on.
     - ``sources``: the sources the tiles were cut from. None for tiles without a ``source_id``,
@@ -204,8 +189,8 @@ def object_crops(
     - ``tile_size`` is missing or under 1 without ``variable_size``;
     - ``tile_size`` or ``min_tile_size`` is under 1, or ``pixel_buffer`` is negative, with
       ``variable_size``;
-    - an object isn't on ``tiles``, or has an empty geometry, or a ``timestamp`` its tile
-      doesn't have;
+    - an object isn't on ``tiles``, or has an empty geometry;
+    - an object's date is missing or isn't one of its tile's (see ``Objects.check_dates``);
     - a tile isn't on ``sources``, or ``sources`` is missing for tiles with a ``source_id`` or for
       an object whose tile has several rows;
     - without ``sources``, an object's tile has neither a file nor a source file;
@@ -254,7 +239,7 @@ def object_crops(
     crop_rows = crop_rows[crop_rows[_SHARE_INSIDE] >= min_intersection_ratio - 1e-9]
 
     # build the crops, numbered from 0, and give each object its crop
-    crop_ids, kept_objects = pd.factorize(crop_rows[_OBJECT_ROW])
+    crop_ids, kept_objects = pd.factorize(crop_rows[OBJECT_ROW])
     columns = {Col.CROP_ID: crop_ids, Col.BANDS: crop_rows[Col.BANDS].to_list()}
     if sources is not None:
         columns[Col.SOURCE_ID] = crop_rows[Col.SOURCE_ID].to_list()

@@ -4,7 +4,7 @@ import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import MultiPolygon, Point, Polygon, box
 
-from canopyrs1.core.constants import Col, GeomKind, Modality
+from canopyrs1.core.constants import ALL_DATES, Col, GeomKind, Modality
 from canopyrs1.core.geometry.georef import window_georef
 from canopyrs1.core.tables.imagery import Crops, Sources, Tiles
 from canopyrs1.core.tables.objects import Objects
@@ -275,7 +275,7 @@ def test_crops_of_objects_at_two_dates_keep_the_objects_order(rgb_raster, tmp_pa
 
 def _on_two_dates(rgb_raster, tmp_path, **columns):
     """Return (objects, tiles, sources): rgb_raster (2024, 1 m pixels) and a raster of 2025 in 2 m
-    pixels as the sources, their one tile, and two objects on it."""
+    pixels as the sources, their one tile, and two objects on it, on every date by default."""
     later = _raster(tmp_path / "later.tif", gsd=2.0)
     sources = Sources.from_paths([rgb_raster, later], timestamp=[2024, 2025])
     tiles = grid_tiles(sources, tile_size=256)
@@ -284,7 +284,7 @@ def _on_two_dates(rgb_raster, tmp_path, **columns):
         geom_kind=GeomKind.BOX,
         crs="EPSG:32618",
         tile_id=0,
-        columns=columns,
+        columns={Col.TIMESTAMP: ALL_DATES, **columns},
     )
     return objects, tiles, sources
 
@@ -307,10 +307,10 @@ def test_a_crop_has_a_row_per_source_of_its_tile(rgb_raster, tmp_path):
 
 
 def test_an_object_with_a_timestamp_is_cropped_at_its_date(rgb_raster, tmp_path):
-    dates = {Col.TIMESTAMP: [2025, None]}
+    dates = {Col.TIMESTAMP: [2025, ALL_DATES]}
     objects, tiles, sources = _on_two_dates(rgb_raster, tmp_path, **dates)
     crops, _ = object_crops(objects, tiles, sources, tile_size=64)
-    # The second object, without one, is cropped at every date.
+    # The second object is cropped at every date.
     assert list(crops.df[Col.CROP_ID]) == [0, 1, 1]
     assert list(crops.df[Col.TIMESTAMP]) == [2025, 2024, 2025]
     # The squares are laid over the main source's pixels, even for a crop without a row on it.
@@ -321,6 +321,13 @@ def test_a_timestamp_the_tile_doesn_t_have(rgb_raster, tmp_path):
     dates = {Col.TIMESTAMP: [2025, 1999]}
     objects, tiles, sources = _on_two_dates(rgb_raster, tmp_path, **dates)
     with pytest.raises(ValueError, match="a timestamp that none of their tile's rows has"):
+        object_crops(objects, tiles, sources, tile_size=64)
+
+
+def test_an_object_without_a_timestamp_on_two_dates_is_refused(rgb_raster, tmp_path):
+    dates = {Col.TIMESTAMP: [2025, None]}
+    objects, tiles, sources = _on_two_dates(rgb_raster, tmp_path, **dates)
+    with pytest.raises(ValueError, match="The tiles have several dates"):
         object_crops(objects, tiles, sources, tile_size=64)
 
 
@@ -361,7 +368,7 @@ def test_sources_that_aren_t_those_of_the_tiles(rgb_raster, tmp_path):
 
 
 def test_several_rows_without_a_source_id(rgb_raster):
-    objects, tiles = _on_source(rgb_raster, [BOX])
+    objects, tiles = _on_source(rgb_raster, [BOX], **{Col.TIMESTAMP: ALL_DATES})
     tiles = tiles.select([0, 0], columns={Col.TIMESTAMP: [0, 1]})
     with pytest.raises(ValueError, match="need the sources they were cut from"):
         object_crops(objects, tiles, tile_size=64)

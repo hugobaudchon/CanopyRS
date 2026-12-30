@@ -5,7 +5,7 @@ from shapely.geometry import Point, box
 
 from canopyrs1.core.aggregation import nms
 from canopyrs1.core.aggregation.nms import nms_iou, nms_ioa_disambiguate
-from canopyrs1.core.constants import Col, GeomKind
+from canopyrs1.core.constants import ALL_DATES, Col, GeomKind
 from canopyrs1.core.tables.objects import Objects
 
 
@@ -168,12 +168,25 @@ def test_options_out_of_range_are_refused(options):
 
 @pytest.mark.parametrize("nms_function", [nms_iou, nms_ioa_disambiguate])
 def test_objects_of_different_dates_are_not_compared(nms_function):
-    # The same object, twice at each date and twice without a date: the best of each is kept.
-    timestamps = [2024, 2024, 2025, 2025, None, None]
-    scores = [0.9, 0.8, 0.3, 0.4, 0.6, 0.5]
-    objects = _objects([_strip(0)] * 6, scores, **{Col.TIMESTAMP: timestamps})
+    # The same object, twice at each date: the best of each date is kept.
+    timestamps = [2024, 2024, 2025, 2025]
+    objects = _objects([_strip(0)] * 4, [0.9, 0.8, 0.3, 0.4], **{Col.TIMESTAMP: timestamps})
     left = nms_function(objects, threshold=0.5)
-    assert list(left.df[Col.OBJECT_ID]) == [0, 3, 4]
+    assert list(left.df[Col.OBJECT_ID]) == [0, 3]
+
+
+@pytest.mark.parametrize("timestamps", [[None, None], [ALL_DATES, ALL_DATES], [None, ALL_DATES]])
+def test_objects_without_a_date_are_all_compared(timestamps):
+    objects = _objects([_strip(0)] * 2, [0.8, 0.9], **{Col.TIMESTAMP: timestamps})
+    assert _kept(objects, threshold=0.5) == [1]
+
+
+@pytest.mark.parametrize("timestamp", [None, ALL_DATES])
+@pytest.mark.parametrize("nms_function", [nms_iou, nms_ioa_disambiguate])
+def test_objects_with_and_without_a_date_are_refused(nms_function, timestamp):
+    objects = _objects([_strip(0)] * 2, [0.8, 0.9], **{Col.TIMESTAMP: [2024, timestamp]})
+    with pytest.raises(ValueError, match="Some objects have a date and others don't"):
+        nms_function(objects, threshold=0.5)
 
 
 # =============================================================================

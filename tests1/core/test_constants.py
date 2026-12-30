@@ -1,6 +1,6 @@
 """The column names and values are saved in run files and GeoPackages: they must not change."""
 
-from canopyrs1.core.constants import Col, GeomKind, Modality, RGB_BANDS
+from canopyrs1.core.constants import ALL_DATES, Col, GeomKind, Modality, RGB_BANDS
 
 
 def _names(cls):
@@ -51,6 +51,10 @@ def test_modalities():
         "THERMAL": "thermal",
         "POINTCLOUD": "pointcloud",
     }
+
+
+def test_all_dates():
+    assert ALL_DATES == "all"
 
 
 def test_rgb_bands():

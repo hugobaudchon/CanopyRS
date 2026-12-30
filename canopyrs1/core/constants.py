@@ -19,7 +19,7 @@ class Col:
 
     # Dates and modalities.
     MODALITY = "modality"  # see Modality
-    TIMESTAMP = "timestamp"  # the acquisition date
+    TIMESTAMP = "timestamp"  # the acquisition date; an object can also have ALL_DATES
 
     # Images.
     PATH = "path"  # the image's own file; empty for a window of its source file
@@ -48,6 +48,10 @@ class Col:
     CATEGORY_NAME = "category_name"
     SCORE = "score"
 
+
+# The Col.TIMESTAMP of an object that is valid on every date of its tile, such as a crown drawn once
+# for images taken on several dates.
+ALL_DATES = "all"
 
 # The band numbers of an RGB raster: the default value of Col.BANDS.
 RGB_BANDS = [1, 2, 3]

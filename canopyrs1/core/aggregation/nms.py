@@ -7,7 +7,7 @@ of the worse object.
 - Two objects that may overlap are a pair: the one with the better score is the winner, the other
   the loser.
 - Objects of different dates (``timestamp``) are never compared: they may be the same tree, seen
-  twice. Those without a date are compared with each other.
+  twice. So either every object has a date, or none has (``ALL_DATES`` isn't one).
 - The result is that of going through the objects one by one, from the best score to the worst.
   Many pairs are settled at once instead, which is much faster.
 """
@@ -22,7 +22,7 @@ import pandas as pd
 import shapely
 from shapely.geometry import Polygon
 
-from canopyrs1.core.constants import Col, GeomKind
+from canopyrs1.core.constants import ALL_DATES, Col, GeomKind
 from canopyrs1.core.geometry.shapes import get_largest_part, infer_geom_kind
 from canopyrs1.core.tables.objects import Objects
 
@@ -45,11 +45,21 @@ def _rank_objects(objects: Objects) -> gpd.GeoDataFrame:
 
 
 def _number_dates(ranking: gpd.GeoDataFrame) -> np.ndarray:
-    """Return one number per object. Objects of the same date have the same number, and so do those
-    without a date."""
+    """Return one number per object, the same for the objects of the same date. If no object has a
+    date, they all have the same number. Raises a ValueError if only some of them have one."""
     if Col.TIMESTAMP not in ranking.columns:
         return np.zeros(len(ranking), dtype=int)
-    numbers, _ = pd.factorize(ranking[Col.TIMESTAMP], use_na_sentinel=False)
+
+    dates = ranking[Col.TIMESTAMP]
+    has_date = dates.notna() & (dates != ALL_DATES)
+    if not has_date.any():
+        return np.zeros(len(ranking), dtype=int)
+    if not has_date.all():
+        raise ValueError(
+            "Some objects have a date and others don't (ALL_DATES isn't one): a tree found in both "
+            "groups would be kept twice"
+        )
+    numbers, _ = pd.factorize(dates)
     return numbers
 
 
@@ -150,8 +160,8 @@ def nms_iou(objects: Objects, threshold: float) -> Objects:
     ``threshold``. An object that was removed doesn't remove others.
 
     The objects left keep their order and geometry. Objects without an area, such as points, are
-    removed. The geometries must be valid. Raises a ValueError if ``threshold`` isn't from 0 to
-    1."""
+    removed. The geometries must be valid. Raises a ValueError if ``threshold`` isn't from 0 to 1,
+    or if only some of the objects have a date."""
     if not 0 <= threshold <= 1:
         raise ValueError(f"The threshold must be from 0 to 1: got {threshold}")
     ranking = _rank_objects(objects)
@@ -206,7 +216,7 @@ def nms_ioa_disambiguate(
 
     The objects left keep their order. Objects without an area, such as points, are removed. The
     geometries must be valid. Raises a ValueError if ``threshold`` or ``min_part_ratio`` isn't from
-    0 to 1."""
+    0 to 1, or if only some of the objects have a date."""
     if not 0 <= threshold <= 1 or not 0 <= min_part_ratio <= 1:
         raise ValueError(
             f"The threshold and min_part_ratio must be from 0 to 1: got {threshold} and "

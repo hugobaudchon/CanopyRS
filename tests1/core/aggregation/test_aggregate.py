@@ -2,7 +2,7 @@ import pytest
 from shapely.geometry import Polygon, box
 
 from canopyrs1.core.aggregation.aggregate import IOA_DISAMBIGUATE, IOU, aggregate
-from canopyrs1.core.constants import Col, GeomKind
+from canopyrs1.core.constants import ALL_DATES, Col, GeomKind
 from canopyrs1.core.tables.imagery import Tiles
 from canopyrs1.core.tables.objects import Objects
 from tests1.conftest import make_georef
@@ -94,6 +94,26 @@ def test_invalid_polygons_are_repaired(nms_algorithm):
     assert len(left) == 2 and left.df.geometry.is_valid.all()
     assert left.df.geometry[0].area == pytest.approx(50)
     assert objects.df.geometry[0].equals_exact(crossed, 0)  # the objects given don't change
+
+
+def test_a_tree_found_at_two_dates_is_kept_at_each():
+    # One tile seen at two dates, and the same tree found at both.
+    tiles = Tiles.build(
+        georef=[TILE, TILE], timestamp=[2024, 2025], columns={Col.TILE_ID: [0, 0]}
+    )
+    tree = [box(20, 40, 30, 50)] * 2
+    dated = _objects(tree, 0, [0.9, 0.8], **{Col.TIMESTAMP: [2024, 2025]})
+    left = aggregate(dated, tiles, score_weights=DETECTOR_ONLY)
+    assert list(left.df[Col.OBJECT_ID]) == [0, 1]
+
+    # Valid on both dates, it is the same tree found twice.
+    on_all_dates = _objects(tree, 0, [0.9, 0.8], **{Col.TIMESTAMP: ALL_DATES})
+    left = aggregate(on_all_dates, tiles, score_weights=DETECTOR_ONLY)
+    assert list(left.df[Col.OBJECT_ID]) == [0]
+
+    # Without a date, nothing says which it is.
+    with pytest.raises(ValueError, match="The tiles have several dates"):
+        aggregate(_objects(tree, 0, [0.9, 0.8]), tiles, score_weights=DETECTOR_ONLY)
 
 
 @pytest.mark.parametrize("nms_algorithm", [IOU, IOA_DISAMBIGUATE])

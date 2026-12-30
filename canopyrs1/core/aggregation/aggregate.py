@@ -44,7 +44,8 @@ def aggregate(
     The objects left keep their order, ids and columns. Their combined score is in their
     ``aggregator_score`` column, and invalid polygons are repaired.
 
-    - ``objects``: boxes or masks in a CRS, each with the ``tile_id`` of its tile in ``tiles``.
+    - ``objects``: boxes or masks in a CRS, each with the ``tile_id`` of its tile in ``tiles``, and
+      its ``timestamp`` if they have several dates (see ``Objects.check_dates``).
     - ``score_weights``, ``score_method``: how each object's scores are combined into one (see
       ``combine_scores``).
     - ``score_threshold``: objects with a combined score below it are left out.
@@ -58,6 +59,7 @@ def aggregate(
     Raises a ValueError if ``nms_algorithm`` is unknown, and in the cases of the functions above."""
     if nms_algorithm not in NMS_ALGORITHMS:
         raise ValueError(f"Unknown algorithm {nms_algorithm!r}, expected one of {NMS_ALGORITHMS}")
+    objects.check_dates(tiles)
 
     # repair the polygons and combine the scores
     objects = _repair_geometries(objects)

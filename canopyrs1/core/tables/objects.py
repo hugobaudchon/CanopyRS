@@ -4,9 +4,10 @@ from collections.abc import Iterator, Sequence
 
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 import shapely
 
-from canopyrs1.core.constants import Col, GeomKind
+from canopyrs1.core.constants import ALL_DATES, Col, GeomKind
 from canopyrs1.core.geometry.georef import (
     Georef,
     crs_to_pixel,
@@ -19,6 +20,10 @@ from canopyrs1.core.tables.imagery import Imagery, Tiles
 from canopyrs1.core.tables.table import Table
 from canopyrs1.core.types import CRSLike, Geometries, PathLike
 
+# The columns of the table returned by Objects.match_tile_rows.
+OBJECT_ROW = "object_row"
+TILE_ROW = "tile_row"
+
 
 class Objects(Table):
     """Holds a set of boxes, masks or points, one per row, with their geometry and kind (see
@@ -27,6 +32,10 @@ class Objects(Table):
     An object says which tile it is on with its ``tile_id``, and, once a crop is cut around it (see
     ``object_crops``), which one with its ``crop_id``. The functions that need these tiles or crops
     are given their table.
+
+    When its tile was seen on several dates, an object also says which one it is from with its
+    ``timestamp``, or that it is valid on all of them, with ``ALL_DATES``. A date is never guessed
+    (see ``check_dates``).
 
     On tiles with a CRS, an object's geometry is always in a CRS. On tiles without one, such as
     plain images, it is in its tile's pixels.
@@ -171,6 +180,61 @@ class Objects(Table):
         ``{Col.AGGREGATOR_SCORE: scores}``. Raises a ValueError if a position is outside this
         table."""
         return Objects(self._select_rows(rows, columns))
+
+    def match_tile_rows(self, tiles: Tiles) -> pd.DataFrame:
+        """Find the rows of ``tiles`` each object is seen on: those of its tile that have its
+        ``timestamp``, or all of them if it has ``ALL_DATES``. If ``tiles`` have one date or none,
+        an object doesn't need a ``timestamp``: it is on all the rows of its tile.
+
+        Returns a table with one line per match, in the order of the objects: the row position of
+        the object (``OBJECT_ROW``) and that of the tile (``TILE_ROW``).
+
+        Raises a ValueError if an object's tile isn't in ``tiles``, if its date isn't one of its
+        tile's, or if its date is missing while ``tiles`` have several."""
+        self.check_ids(tiles)
+
+        # names of the two date columns, only used in this function
+        object_date = "object_date"
+        tile_date = "tile_date"
+
+        # list the objects and the tiles' rows, each with its tile and date
+        object_rows = pd.DataFrame(
+            {
+                OBJECT_ROW: range(len(self)),
+                Col.TILE_ID: self.df[Col.TILE_ID],
+                object_date: self.df.get(Col.TIMESTAMP),
+            }
+        )
+        tile_rows = pd.DataFrame(
+            {
+                TILE_ROW: range(len(tiles)),
+                Col.TILE_ID: tiles.df[Col.TILE_ID],
+                tile_date: tiles.df[Col.TIMESTAMP],
+            }
+        )
+
+        # refuse a missing date if it could be any of several
+        have_several_dates = tile_rows[tile_date].nunique() > 1
+        if have_several_dates and object_rows[object_date].isna().any():
+            raise ValueError(
+                f"The tiles have several dates: each object needs its {Col.TIMESTAMP}, or "
+                f"ALL_DATES if it is valid on all of them"
+            )
+
+        # match each object with the rows of its tile, and keep those of its date
+        matches = object_rows.merge(tile_rows, on=Col.TILE_ID)
+        has_no_date = matches[object_date].isna()
+        is_on_all_dates = matches[object_date] == ALL_DATES
+        has_same_date = matches[object_date] == matches[tile_date]
+        matches = matches[has_no_date | is_on_all_dates | has_same_date]
+        if matches[OBJECT_ROW].nunique() < len(self):
+            raise ValueError("Some objects have a timestamp that none of their tile's rows has")
+        return matches[[OBJECT_ROW, TILE_ROW]].reset_index(drop=True)
+
+    def check_dates(self, tiles: Tiles) -> None:
+        """Raise a ValueError if an object's date is missing while ``tiles`` have several, or isn't
+        one of its tile's (see ``match_tile_rows``)."""
+        self.match_tile_rows(tiles)
 
     def get_geometry_in_tile_coords(self, tiles: Tiles, pixels: bool = False) -> gpd.GeoSeries:
         """Return each object's geometry in the CRS of its tile in ``tiles``, or in its tile's
