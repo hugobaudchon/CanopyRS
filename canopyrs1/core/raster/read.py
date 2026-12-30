@@ -53,6 +53,28 @@ def _lies_on_file_pixels(window: Window, georef: Georef) -> bool:
     )
 
 
+def _read_file_window(
+    src: DatasetReader,
+    window: Window,
+    bands: list[int],
+    fill: float,
+    **options,
+) -> np.ndarray:
+    """Return the pixels of ``window`` (in ``src``'s own pixels), with ``fill`` outside the raster.
+    ``options`` are other arguments of rasterio's ``read``."""
+    is_inside = (
+        window.col_off > -1e-6
+        and window.row_off > -1e-6
+        and window.col_off + window.width < src.width + 1e-6
+        and window.row_off + window.height < src.height + 1e-6
+    )
+    if is_inside:
+        return src.read(bands, window=window, **options)
+
+    # only then read past the edges, as rasterio opens the file again to do it
+    return src.read(bands, window=window, boundless=True, fill_value=fill, **options)
+
+
 def _read_resampled(
     src: DatasetReader,
     window: Window,
@@ -63,11 +85,11 @@ def _read_resampled(
     """Return the pixels of ``window`` (in ``src``'s own pixels), resampled to ``georef``'s width
     and height with bilinear interpolation. Pixels outside the raster are ``fill``."""
     width, height = georef["width"], georef["height"]
-    pixels = src.read(
+    pixels = _read_file_window(
+        src,
+        window,
         bands,
-        window=window,
-        boundless=True,
-        fill_value=fill,
+        fill,
         out_shape=(len(bands), height, width),
         resampling=Resampling.bilinear,
     )
@@ -130,12 +152,7 @@ def read_window(
     if _lies_on_file_pixels(window, georef):
         col, row = round(window.col_off), round(window.row_off)
         window = Window(col, row, georef["width"], georef["height"])
-        return src.read(
-            bands,
-            window=window,
-            boundless=True,
-            fill_value=fill,
-        )
+        return _read_file_window(src, window, bands, fill)
 
     # otherwise resample (same CRS, another resolution)
     return _read_resampled(src, window, georef, bands, fill)

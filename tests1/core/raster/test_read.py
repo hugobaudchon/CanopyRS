@@ -139,6 +139,17 @@ def test_past_the_edges(rgb_raster, tmp_path):
         assert (pixels[:, :, :20] == 255).all()
 
 
+@pytest.mark.parametrize("settings", [dict(), dict(ground_resolution=0.2)])
+def test_a_window_inside_the_raster_does_not_open_it_again(utm_blocks, settings):
+    # Once deleted, the file can still be read by whoever has it open, but not opened again.
+    with rasterio.open(utm_blocks) as src:
+        georef = get_resampled_georef(src, **settings)
+        window = window_georef(georef, col_off=32, row_off=32, width=64, height=64)
+        before = read_window(src, window)
+        utm_blocks.unlink()
+        np.testing.assert_array_equal(read_window(src, window), before)
+
+
 def test_bands(rgba_raster):
     with rasterio.open(rgba_raster) as src:
         georef = window_georef(read_georef(src), col_off=100, row_off=0, width=64, height=64)
