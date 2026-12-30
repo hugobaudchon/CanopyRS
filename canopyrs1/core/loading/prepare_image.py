@@ -30,7 +30,8 @@ def _black_out_outside_aoi(pixels: np.ndarray, image: pd.Series, crs: CRSLike | 
     """Make the ``pixels`` of ``image`` that are outside its AOI black, if it has one."""
     if pd.notna(image.get(Col.AOI)):
         usable = get_usable_mask(image[Col.GEOMETRY], crs, image[Col.GEOREF])
-        pixels[:, usable == 0] = 0
+        if usable is not None:
+            np.copyto(pixels, 0, where=usable == 0)  # faster than pixels[:, usable == 0] = 0
 
 
 def _is_skipped(pixels: np.ndarray, image: pd.Series) -> bool:

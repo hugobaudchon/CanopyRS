@@ -134,6 +134,8 @@ def test_same_assignment_as_geodataset(layout, real_raster, tmp_path):
         assigned.df[Col.GEOREF],
     ):
         mask = get_usable_mask(geometry, assigned.df.crs, georef)
+        if mask is None:  # every pixel is usable
+            mask = np.ones((georef["height"], georef["width"]), dtype=np.uint8)
         new[(grid[grid_id].col, grid[grid_id].row, aoi)] = (mask, georef)
 
     # The same tiles in the same AOIs.

@@ -10,36 +10,52 @@ first one are read. The ways compared are:
 - ``big-reads``: neighbouring tiles are read together, in one big read cut into tiles;
 - ``blocks``: the raster is read in large blocks that don't overlap, each only once, and each tile
   is put together from the blocks it touches. This is the prototype of ``ImageLoader``;
-- ``loader``: the ``ImageLoader`` itself.
+- ``loader``: the ``ImageLoader`` itself;
+- ``batches``: ``ImageBatches``, which uses it, up to float images on the GPU, as a model gets them;
+- ``old-loader``: the loader of ``canopyrs``, up to float images on the GPU too.
+
+To compare the new code with the old:
+
+    python -m tests1.benchmarks.loading https://.../first.tif --methods batches old-loader
+
+With ``--aoi``, ``loader`` and ``batches`` also black out the pixels outside an AOI and skip the
+empty tiles. The others only read the same tiles, so their mean pixel is different.
 
 Each runs in a new process, so that none finds the pixels another has read. The data downloaded is
-that of the whole computer: don't download anything else in the meantime. With ``--repeats``, the
-order is reversed each time, so that a slower connection or a faster server favours none.
+that of the whole computer: don't download anything else in the meantime. The memory is that of the
+main process and of its workers. With ``--repeats``, the order is reversed each time, so that a
+slower connection or a faster server favours none.
 """
 
 import argparse
 import multiprocessing
 import os
-import resource
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from itertools import product
 
+import geopandas as gpd
 import numpy as np
 import pandas as pd
 import psutil
 import rasterio
+import torch
 from shapely.geometry import box
 
+from canopyrs.engine.loader import image_loader
+
+from canopyrs1.core.aoi.assign import assign_to_aois
+from canopyrs1.core.aoi.load import load_aois
 from canopyrs1.core.constants import Col
 from canopyrs1.core.geometry.georef import Georef, window_georef
 from canopyrs1.core.loading.loader import ImageLoader
 from canopyrs1.core.raster.read import read_window
 from canopyrs1.core.tables.imagery import Sources, Tiles
 from canopyrs1.core.tiling.grid import grid_tiles
+from canopyrs1.models.batches import ImageBatches
 
-METHODS = ["cache", "big-reads", "blocks", "loader"]
+METHODS = ["cache", "big-reads", "blocks", "loader", "batches", "old-loader"]
 BANDS = [1, 2, 3]
 
 # The files each thread has open: a file can't be read by two threads at the same time.
@@ -48,13 +64,14 @@ _thread = threading.local()
 
 def cut_tiles(args: argparse.Namespace) -> Tiles:
     """Return the tiles inside a square of ``args.area`` metres, in the middle of the first
-    raster."""
+    raster. With ``args.aoi``, they have skip conditions, and an AOI: a circle in the square."""
     sources = Sources.from_paths(args.rasters, timestamp=list(range(len(args.rasters))))
     tiles = grid_tiles(
         sources,
         tile_size=args.tile_size,
         tile_overlap=args.tile_overlap,
         ground_resolution=args.ground_resolution,
+        skip_conditions={"ignore_black_white_alpha_tiles_threshold": 0.75} if args.aoi else None,
     )
     is_first = tiles.df[Col.TIMESTAMP] == 0
     middle = tiles.df.geometry[is_first].union_all().centroid
@@ -64,7 +81,12 @@ def cut_tiles(args: argparse.Namespace) -> Tiles:
 
     # keep only some of them, at random
     is_kept = np.random.default_rng(0).random(len(tiles)) < args.share_kept
-    return tiles.select(np.flatnonzero(is_inside & is_kept))
+    tiles = tiles.select(np.flatnonzero(is_inside & is_kept))
+
+    if args.aoi:
+        circle = gpd.GeoDataFrame(geometry=[middle.buffer(0.8 * half)], crs=tiles.df.crs)
+        tiles = assign_to_aois(tiles, load_aois({"test": circle}, tiles.df.crs))
+    return tiles
 
 
 def is_striped(path: str) -> bool:
@@ -288,22 +310,90 @@ def read_in_blocks(tiles: Tiles, args: argparse.Namespace) -> tuple[list[float],
 
 
 # =============================================================================
-# The loader
+# The loader, the batches, and the old loader
 
 
 def read_with_loader(tiles: Tiles, args: argparse.Namespace) -> tuple[list[float], int]:
-    """Read ``tiles`` with an ``ImageLoader``, and return the mean pixel of each and the number of
-    blocks read."""
+    """Read ``tiles`` with an ``ImageLoader``, and return the mean pixel of each that isn't skipped
+    and the number of blocks read."""
     images = ImageLoader(tiles, n_reading_threads=args.threads)
-    means = [get_mean(pixels) for _, pixels in images]
-    n_blocks = len({block for image in images.images_to_read for block in image.blocks})
-    return means, n_blocks
+    means = [get_mean(pixels) for _, pixels in images if pixels is not None]
+    return means, count_blocks(images)
+
+
+def read_with_batches(tiles: Tiles, args: argparse.Namespace) -> tuple[list[float], int]:
+    """Read ``tiles`` with ``ImageBatches``, and return the mean pixel of each that isn't skipped
+    and the number of blocks read."""
+    batches = ImageBatches(
+        tiles,
+        batch_size=args.batch_size,
+        device=args.device,
+        n_reading_threads=args.threads,
+    )
+    means = []
+    for _, samples in batches:
+        for sample in samples:
+            means += [255 * get_mean(image) for image in sample if image is not None]
+    return means, count_blocks(batches.loader)
+
+
+def count_blocks(images: ImageLoader) -> int:
+    return len({block for image in images.images_to_read for block in image.blocks})
+
+
+def read_with_old_loader(tiles: Tiles, args: argparse.Namespace) -> tuple[list[float], None]:
+    """Read ``tiles`` with the loader of ``canopyrs``, with a process where the others have a
+    thread, and return the mean pixel of each. Its number of reads isn't known."""
+    old_table = pd.DataFrame(
+        {
+            "image_id": range(len(tiles)),
+            "read_path": tiles.df[Col.SOURCE_PATH],
+            "metadata": tiles.df[Col.GEOREF],
+            "bands": tiles.df[Col.BANDS],
+        }
+    )
+    batches = image_loader(old_table, batch_size=args.batch_size, num_workers=args.threads)
+    means = []
+    for _, images in batches:
+        images = [image.to(args.device) for image in images]
+        means += [255 * get_mean(image) for image in images]
+    return means, None
 
 
 # =============================================================================
 
 
-def get_mean(tile: np.ndarray) -> float:
+class PeakMemory:
+    """Measures the most memory taken by this process and its workers, in GB, while in a ``with``
+    block. It looks every 0.2 s."""
+
+    def __init__(self):
+        self.gb = 0
+        self._is_over = threading.Event()
+        self._watcher = threading.Thread(target=self._watch)
+
+    def __enter__(self):
+        self._watcher.start()
+        return self
+
+    def __exit__(self, *error):
+        self._is_over.set()
+        self._watcher.join()
+
+    def _watch(self):
+        main_process = psutil.Process()
+        while not self._is_over.wait(0.2):
+            total = 0
+            for process in [main_process, *main_process.children(recursive=True)]:
+                try:
+                    # the memory shared by several processes is only counted once
+                    total += process.memory_full_info().pss
+                except psutil.NoSuchProcess:
+                    pass  # a worker that has just stopped
+            self.gb = max(self.gb, total / 1024**3)
+
+
+def get_mean(tile: np.ndarray | torch.Tensor) -> float:
     """Return the mean of some pixels of ``tile``, to check that every method reads the same
     tiles. Using only a few takes almost no time."""
     return float(tile[:, ::16, ::16].mean())
@@ -330,20 +420,24 @@ def measure(method: str, tiles: Tiles, args: argparse.Namespace) -> float:
     forget_local_files(args.rasters)
     downloaded_before = psutil.net_io_counters().bytes_recv
     start = time.perf_counter()
-    if method == "blocks":
-        means, n_reads = read_in_blocks(tiles, args)
-    elif method == "loader":
-        means, n_reads = read_with_loader(tiles, args)
-    else:
-        means, n_reads = read_in_groups(tiles, method, args)
-    duration = time.perf_counter() - start
+    with PeakMemory() as memory:
+        if method == "blocks":
+            means, n_reads = read_in_blocks(tiles, args)
+        elif method == "loader":
+            means, n_reads = read_with_loader(tiles, args)
+        elif method == "batches":
+            means, n_reads = read_with_batches(tiles, args)
+        elif method == "old-loader":
+            means, n_reads = read_with_old_loader(tiles, args)
+        else:
+            means, n_reads = read_in_groups(tiles, method, args)
+        duration = time.perf_counter() - start
 
     downloaded = (psutil.net_io_counters().bytes_recv - downloaded_before) / 1024**2
-    memory = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024**2
     print(
-        f"{method:>9}: {duration:6.1f} s, {len(means) / duration:6.1f} tiles/s, "
-        f"{n_reads:5} reads, {downloaded:7.0f} MB downloaded, {memory:4.1f} GB of memory, "
-        f"mean pixel {np.mean(means):.3f}",
+        f"{method:>10}: {duration:6.1f} s, {len(tiles) / duration:6.1f} tiles/s, "
+        f"{n_reads or '?':>5} reads, {downloaded:7.0f} MB downloaded, "
+        f"{memory.gb:4.1f} GB of memory, mean pixel {np.mean(means):.3f}",
         flush=True,
     )
     return duration
@@ -359,6 +453,9 @@ def main():
     parser.add_argument("--tile-size", type=int, default=1777)
     parser.add_argument("--tile-overlap", type=float, default=0.75)
     parser.add_argument("--ground-resolution", type=float, default=0.045)
+    parser.add_argument("--aoi", action="store_true", help="use an AOI and skip conditions")
+    parser.add_argument("--batch-size", type=int, default=8)
+    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--threads", type=int, default=8, help="reads done at the same time")
     parser.add_argument("--read-mb", type=int, default=64, help="largest big read")
     parser.add_argument("--block-size", type=int, default=2048, help="side of a block, in pixels")
@@ -368,16 +465,18 @@ def main():
     tiles = cut_tiles(args)
     print(f"{len(tiles)} tiles of {len(args.rasters)} raster(s), {args.threads} threads")
     durations = {method: [] for method in args.methods}
-    with multiprocessing.get_context("spawn").Pool(1, maxtasksperchild=1) as new_process:
-        for repeat in range(args.repeats):
-            methods = args.methods if repeat % 2 == 0 else args.methods[::-1]
-            for method in methods:
-                durations[method].append(new_process.apply(measure, (method, tiles, args)))
+    spawn = multiprocessing.get_context("spawn")
+    for repeat in range(args.repeats):
+        methods = args.methods if repeat % 2 == 0 else args.methods[::-1]
+        for method in methods:
+            with ProcessPoolExecutor(1, mp_context=spawn) as new_process:
+                duration = new_process.submit(measure, method, tiles, args).result()
+            durations[method].append(duration)
 
     if args.repeats > 1:
         print("Median, fastest and slowest:")
         for method, times in durations.items():
-            print(f"{method:>9}: {np.median(times):.1f} s ({min(times):.1f} to {max(times):.1f})")
+            print(f"{method:>10}: {np.median(times):.1f} s ({min(times):.1f} to {max(times):.1f})")
 
 
 if __name__ == "__main__":

@@ -6,7 +6,14 @@ from shapely.geometry import Point, Polygon, box
 from canopyrs1.core.aoi.assign import assign_to_aois, get_usable_mask
 from canopyrs1.core.aoi.load import load_aois
 from canopyrs1.core.constants import Col
-from canopyrs1.core.geometry.georef import get_footprint, make_georef, window_georef
+from canopyrs1.core.geometry.georef import (
+    crs_to_pixel,
+    get_footprint,
+    make_georef,
+    pixel_to_crs,
+    window_georef,
+)
+from canopyrs1.core.geometry.masks import polygon_to_mask
 from canopyrs1.core.tables.imagery import Crops, Sources, Tiles
 
 UTM_18N = "EPSG:32618"
@@ -186,11 +193,14 @@ def test_the_real_crop(real_raster):
 
 
 def _masks(assigned):
-    """Return the usable mask of each row of ``assigned``."""
-    crs = assigned.df.crs
-    return [
-        get_usable_mask(g, crs, r) for g, r in zip(assigned.df.geometry, assigned.df[Col.GEOREF])
-    ]
+    """Return the usable mask of each row of ``assigned``, full of 1 if every pixel is usable."""
+    masks = []
+    for geometry, georef in zip(assigned.df.geometry, assigned.df[Col.GEOREF]):
+        mask = get_usable_mask(geometry, assigned.df.crs, georef)
+        if mask is None:
+            mask = np.ones((georef["height"], georef["width"]), dtype=np.uint8)
+        masks.append(mask)
+    return masks
 
 
 def _border_tile(cut):
@@ -208,6 +218,34 @@ def _border_tile(cut):
 def test_a_tile_wholly_inside_keeps_every_pixel():
     assigned = assign_to_aois(_tiles(), _aois(train=box(0, 0, 400, 200)))
     assert all(mask.all() for mask in _masks(assigned))
+
+
+@pytest.mark.parametrize(
+    "area, is_all_usable",
+    [
+        (box(0, 0, 100, 100), True),  # the whole tile
+        (box(-50, -50, 150, 150), True),
+        (box(1e-7, 1e-7, 100 - 1e-7, 100 - 1e-7), True),  # the whole tile, with rounding errors
+        (box(0, 0, 100, 100).difference(box(10.6, 10.6, 11.4, 11.4)), False),  # a tiny hole
+        (box(0.5, 0.5, 99.5, 99.5), False),  # its edge is exactly on pixel centres
+        (box(0.45, 0.45, 99.55, 99.55), False),
+        (box(0, 0, 99, 100), False),
+        (Point(50, 50).buffer(60), False),  # without the corners
+        (box(0, 0, 100, 100).difference(box(20, 20, 40, 40)), False),
+        (box(200, 200, 300, 300), False),  # outside
+    ],
+)
+def test_the_mask_is_the_same_as_when_it_is_always_drawn(area, is_all_usable):
+    # The areas are in the pixels of the first tile: its top-left corner is at (0, 200).
+    georef = _tiles().df[Col.GEOREF][0]
+    geometry = pixel_to_crs(area, georef)
+    drawn = polygon_to_mask(crs_to_pixel(geometry, georef), 100, 100)
+    mask = get_usable_mask(geometry, UTM_18N, georef)
+    assert (mask is None) == is_all_usable
+    if mask is None:
+        assert drawn.all()
+    else:
+        np.testing.assert_array_equal(mask, drawn)
 
 
 def test_a_border_tile_is_split_along_the_cut():

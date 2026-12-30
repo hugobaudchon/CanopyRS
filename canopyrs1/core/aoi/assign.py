@@ -3,6 +3,7 @@
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+from shapely.geometry import box
 from shapely.geometry.base import BaseGeometry
 
 from canopyrs1.core.constants import Col
@@ -48,10 +49,21 @@ def assign_to_aois(tiles: Imagery, aois: gpd.GeoDataFrame) -> Imagery:
     return tiles.select(tile_rows, columns=columns)
 
 
-def get_usable_mask(geometry: BaseGeometry, crs: CRSLike | None, georef: Georef) -> np.ndarray:
+def get_usable_mask(
+    geometry: BaseGeometry,
+    crs: CRSLike | None,
+    georef: Georef,
+) -> np.ndarray | None:
     """Return the mask of an image's usable pixels: 1 where a pixel's centre is inside
-    ``geometry`` (its row's geometry, in the table's ``crs``), 0 elsewhere. ``georef`` is the
-    image's."""
+    ``geometry`` (its row's geometry, in the table's ``crs``), 0 elsewhere. Return None, which is
+    faster, if they are clearly all inside. ``georef`` is the image's."""
     if crs is not None:
         geometry = gpd.GeoSeries([geometry], crs=crs).to_crs(georef["crs"]).iloc[0]
-    return polygon_to_mask(crs_to_pixel(geometry, georef), georef["height"], georef["width"])
+    geometry = crs_to_pixel(geometry, georef)
+    height, width = georef["height"], georef["width"]
+
+    # don't draw the mask if all the pixel centres are clearly inside. The first is at (0.5, 0.5)
+    around_all_centres = box(0.4, 0.4, width - 0.4, height - 0.4)
+    if geometry.covers(around_all_centres):
+        return None
+    return polygon_to_mask(geometry, height, width)
