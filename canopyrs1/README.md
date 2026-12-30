@@ -19,12 +19,13 @@ From the lowest layer to the highest. Two rules:
 | `core/tables/` | The data model (images and objects) and the contracts between pipeline steps |
 | `core/io/` | Files → tables, tables → files |
 | `core/aoi/` | Areas of interest, and splitting tiles into folds |
+| `core/loading/` | Reading the images of a table fast, with threads |
 | `core/tiling/` | Tiles, crops, labels on tiles, writing tiles to disk |
 | `core/aggregation/` | Merging predictions from overlapping tiles |
 | `core/dataset_creation/` | Creating training datasets |
 | `config_definitions/` | The settings of each pipeline step |
 | `config_presets/` | Ready-made YAML settings |
-| `models/` | Models for inference, and the loader that feeds them images |
+| `models/` | Models for inference, and the batches of images they are given |
 | `pipeline/` | Running the steps, saving, resuming and exporting a run |
 | `public_datasets/` | The public datasets CanopyRS uses |
 | `benchmark/` | Evaluating predictions |
