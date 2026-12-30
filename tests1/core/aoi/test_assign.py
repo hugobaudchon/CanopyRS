@@ -34,7 +34,7 @@ def _tiles():
         timestamp=3,
         columns={
             "window": range(4),  # tells which tile a copy came from
-            Col.LAZY_CONDITIONS: [{"ignore_black_white_alpha_tiles_threshold": 0.8}] * 4,
+            Col.SKIP_CONDITIONS: [{"ignore_black_white_alpha_tiles_threshold": 0.8}] * 4,
         },
     )
 
@@ -108,7 +108,7 @@ def test_copies_are_the_same_tiles():
     assert list(assigned.get_disk_paths()) == ["ortho.tif"] * 4
     # What the tiles had is kept.
     assert list(assigned.df[Col.TIMESTAMP]) == [3] * 4
-    assert assigned.df[Col.LAZY_CONDITIONS][0] == tiles.df[Col.LAZY_CONDITIONS][0]
+    assert assigned.df[Col.SKIP_CONDITIONS][0] == tiles.df[Col.SKIP_CONDITIONS][0]
 
 
 def test_the_same_type_is_returned():

@@ -3,7 +3,12 @@ import pytest
 import rasterio
 
 from canopyrs1.core.geometry.georef import read_georef, window_georef
-from canopyrs1.core.raster.read import get_alpha_band, read_window, should_skip
+from canopyrs1.core.raster.read import (
+    check_skip_conditions,
+    get_alpha_band,
+    read_window,
+    should_skip,
+)
 
 
 def _tile(empty_fraction, *, value=0, size=20, bands=3):
@@ -64,6 +69,11 @@ def test_any_number_of_bands():
 def test_unknown_conditions_are_refused():
     with pytest.raises(ValueError, match="ignore_black_white_tiles_threshold"):
         should_skip(_tile(0.5), {"ignore_black_white_tiles_threshold": 0.75})
+    # The same check, before any pixel is read.
+    with pytest.raises(ValueError, match="Unknown skip conditions"):
+        check_skip_conditions({"ignore_black_white_tiles_threshold": 0.75})
+    for known in [None, {}, CONDITIONS]:
+        check_skip_conditions(known)
 
 
 def test_get_alpha_band(rgb_raster, rgba_raster, real_raster):

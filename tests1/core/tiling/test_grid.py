@@ -66,6 +66,16 @@ def test_a_source_in_lat_lon_is_tiled_in_utm(unprojected_raster):
     assert tiles.df.geometry.union_all().covers(footprint)
 
 
+def test_skip_conditions_are_stored_on_the_tiles(rgb_raster):
+    sources = Sources.from_paths(rgb_raster)
+    assert grid_tiles(sources, tile_size=128).df[Col.SKIP_CONDITIONS].isna().all()
+    conditions = {"ignore_black_white_alpha_tiles_threshold": 0.75}
+    tiles = grid_tiles(sources, tile_size=128, skip_conditions=conditions)
+    assert list(tiles.df[Col.SKIP_CONDITIONS]) == [conditions] * 4
+    with pytest.raises(ValueError, match="Unknown skip conditions"):
+        grid_tiles(sources, tile_size=128, skip_conditions={"max_empty": 0.75})
+
+
 def test_no_source():
     assert len(grid_tiles(Sources.build(georef=[]), tile_size=128)) == 0
 
@@ -223,6 +233,21 @@ def test_one_ground_resolution_per_source(rgb_raster, tmp_path):
     # A numpy array works as well as a list.
     as_array = grid_tiles(sources, tile_size=64, ground_resolution=np.array([2.0, 4.0]))
     assert list(as_array.df[Col.GEOREF]) == list(tiles.df[Col.GEOREF])
+
+
+def test_skip_conditions_per_source(rgb_raster, tmp_path):
+    chm = _raster(tmp_path / "chm.tif", gsd=4.0, size=64, count=1)
+    sources = Sources.from_paths([rgb_raster, chm], modality=[Modality.RGB, "chm"])
+    conditions = {"ignore_black_white_alpha_tiles_threshold": 0.75}
+    # One for every source.
+    tiles = grid_tiles(sources, tile_size=128, skip_conditions=conditions)
+    assert list(tiles.df[Col.SKIP_CONDITIONS]) == [conditions] * 8
+    # One per source: the CHM's tiles are never skipped.
+    tiles = grid_tiles(sources, tile_size=128, skip_conditions=[conditions, None])
+    assert list(_tiles_of(tiles, sources, 0)[Col.SKIP_CONDITIONS]) == [conditions] * 4
+    assert _tiles_of(tiles, sources, 1)[Col.SKIP_CONDITIONS].isna().all()
+    with pytest.raises(ValueError, match="Give one skip_conditions per source"):
+        grid_tiles(sources, tile_size=128, skip_conditions=[conditions])
 
 
 def test_a_main_source_that_isn_t_there(rgb_raster):

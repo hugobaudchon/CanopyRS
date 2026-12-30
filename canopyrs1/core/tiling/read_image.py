@@ -16,17 +16,22 @@ def read_image(
     image: pd.Series,
     crs: CRSLike | None,
     *,
-    conditions: dict | None = None,
     all_bands: bool = False,
 ) -> np.ndarray | None:
     """Return the pixels of ``image``, as an array of shape (bands, height, width), or None if it is
     to be skipped. The pixels outside its AOI, if it has one, are black.
 
+    An image is only skipped if it has ``skip_conditions`` (see ``should_skip``). Its ``bands``,
+    and the file's alpha band if it has one, decide whether a pixel is empty.
+
     - ``src``: the open raster file to read the image from.
     - ``image``: a row of a tiles or crops table, and ``crs`` the CRS of that table.
-    - ``conditions``: when to skip the image (see ``should_skip``). Its ``bands``, and the file's
-      alpha band if it has one, decide whether a pixel is empty. None never skips.
     - ``all_bands``: return every band of the file, instead of only the image's ``bands``."""
+    # get the image's skip conditions, if it has any
+    conditions = image.get(Col.SKIP_CONDITIONS)
+    if pd.isna(conditions):
+        conditions = None
+
     # choose the bands to read: the alpha band is only needed to skip empty images
     image_bands = list(image[Col.BANDS])
     alpha_band = get_alpha_band(src) if conditions else None

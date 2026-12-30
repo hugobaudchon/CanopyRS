@@ -20,7 +20,7 @@ def test_column_names():
         "SOURCE_ID": "source_id",
         "GEOREF": "georef",
         "BANDS": "bands",
-        "LAZY_CONDITIONS": "lazy_conditions",
+        "SKIP_CONDITIONS": "skip_conditions",
         "AOI": "aoi",
         "GEOMETRY": "geometry",
         "GEOM_KIND": "geom_kind",

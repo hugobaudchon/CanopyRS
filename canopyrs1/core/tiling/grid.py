@@ -26,6 +26,7 @@ from canopyrs1.core.geometry.georef import (
     window_georef,
 )
 from canopyrs1.core.geometry.shapes import get_overlaps
+from canopyrs1.core.raster.read import check_skip_conditions
 from canopyrs1.core.raster.resampling import get_resampled_georef
 from canopyrs1.core.tables.imagery import Sources, Tiles
 
@@ -183,24 +184,49 @@ def get_georefs_on_sources(
     return georefs
 
 
+def _get_conditions_per_source(
+    skip_conditions: dict | Sequence[dict | None] | None,
+    n_sources: int,
+) -> list[dict | None]:
+    """Return the skip conditions of each of the ``n_sources`` sources: ``skip_conditions`` for
+    every source if it is one dict or None, or its values if it is a list. The errors are those
+    of ``grid_tiles``."""
+    is_one_for_all = skip_conditions is None or isinstance(skip_conditions, dict)
+    if is_one_for_all:
+        per_source = [skip_conditions] * n_sources
+    else:
+        per_source = list(skip_conditions)
+
+    if len(per_source) != n_sources:
+        raise ValueError(
+            f"Give one skip_conditions per source: got {len(per_source)} for {n_sources} sources"
+        )
+    for conditions in per_source:
+        check_skip_conditions(conditions)
+    return per_source
+
+
 def _tiles_of_windows(
     tile_windows: list[Georef],
     sources: Sources,
     footprints: gpd.GeoSeries,
     pixel_sizes: list[float],
     main_source: int,
+    conditions_per_source: list[dict | None],
 ) -> Tiles:
     """Return the tiles of the tile windows, window after window. A tile has a row per source
     covering its window (see ``get_georefs_on_sources``). Each row has the window's number as its
     ``tile_id``, its source's file as its ``source_path``, and its source's id, modality,
-    timestamp and bands."""
+    timestamp, bands and skip conditions."""
     # find the sources each tile window covers, window after window
     areas = [get_footprint(window) for window in tile_windows]
     window_rows, source_rows = get_overlaps(areas, footprints)
     pairs = list(zip(window_rows, source_rows))
 
-    # build a tile row for each, with its source's file, id, modality, timestamp and bands
+    # build a tile row for each, with its source's file, id, modality, timestamp, bands and
+    # skip conditions
     per_tile = sources.df.iloc[source_rows]
+    skip_conditions = [conditions_per_source[source_row] for source_row in source_rows]
     return Tiles.build(
         georef=get_georefs_on_sources(tile_windows, pairs, sources, pixel_sizes, main_source),
         source_path=per_tile[Col.PATH].to_list(),
@@ -210,6 +236,7 @@ def _tiles_of_windows(
             Col.BANDS: per_tile[Col.BANDS].to_list(),
             Col.SOURCE_ID: per_tile[Col.SOURCE_ID].to_list(),
             Col.TILE_ID: window_rows,
+            Col.SKIP_CONDITIONS: skip_conditions,
         },
     )
 
@@ -223,6 +250,7 @@ def grid_tiles(
     ground_resolution: float | Sequence[float] | None = None,
     scale_factor: float | None = None,
     cover_all_sources: bool = False,
+    skip_conditions: dict | Sequence[dict | None] | None = None,
 ) -> Tiles:
     """Cut the sources of one place into tiles and return them. Every source (each date or
     modality of the place) is cut along the same lines on the ground. A tile has one row per
@@ -247,6 +275,10 @@ def grid_tiles(
     - ``cover_all_sources``: if True, tile windows are added wherever another source reaches
       past the main one, so that every source is tiled entirely. By default, the parts of the
       other sources that are outside the main source get no tiles.
+    - ``skip_conditions``: when to skip a tile once its pixels are read, for example if it is
+      mostly empty (see ``should_skip``). Give one dict for every source, or a list with one per
+      source (None for a source whose tiles are never skipped). They are only stored on the
+      tiles here: ``write_tiles`` and the models apply them.
 
     Warns if a single ``ground_resolution`` makes some sources coarser and others finer.
 
@@ -257,7 +289,9 @@ def grid_tiles(
       pixel further;
     - ``main_source`` isn't a row of ``sources``;
     - ``scale_factor`` is given for several sources, or together with ``ground_resolution``;
-    - ``ground_resolution`` is a list that doesn't have one value per source."""
+    - ``ground_resolution`` or ``skip_conditions`` is a list that doesn't have one value per
+      source;
+    - ``skip_conditions`` has a condition that ``should_skip`` doesn't know."""
     # check the sizes
     step = int((1 - tile_overlap) * tile_size)
     if tile_size < 1 or tile_overlap < 0 or step < 1:
@@ -265,6 +299,10 @@ def grid_tiles(
             f"Tile windows need a tile_size of at least 1 and a tile_overlap from 0 to under 1, "
             f"moving them by at least a pixel: got {tile_size} and {tile_overlap}"
         )
+
+    # check the skip conditions, and get those of each source
+    conditions_per_source = _get_conditions_per_source(skip_conditions, len(sources))
+
     if len(sources) == 0:
         return Tiles.build(georef=[])
 
@@ -285,4 +323,5 @@ def grid_tiles(
         source_footprints,
         source_pixel_sizes,
         main_source,
+        conditions_per_source,
     )

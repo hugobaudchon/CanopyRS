@@ -87,13 +87,12 @@ def _get_file_names(
 def _write_one(
     tile: pd.Series,
     crs: CRSLike | None,
-    conditions: dict | None,
     as_uint8: bool,
 ) -> Georef | None:
     """Write ``tile``, a row of a tiles table in ``crs``, to its ``path``, and return the georef of
-    the file. If the tile is to be skipped (see ``should_skip``), write nothing and return None."""
+    the file. If the tile is to be skipped (see ``read_image``), write nothing and return None."""
     with rasterio.open(tile[Col.SOURCE_PATH]) as src:
-        pixels = read_image(src, tile, crs, conditions=conditions, all_bands=True)
+        pixels = read_image(src, tile, crs, all_bands=True)
         colorinterp = list(src.colorinterp)
     if pixels is None:
         return None
@@ -114,7 +113,6 @@ def write_tiles(
     *,
     ground_resolution: float | None = None,
     scale_factor: float | None = None,
-    conditions: dict | None = None,
     as_uint8: bool = False,
     n_workers: int = 8,
 ) -> Tiles:
@@ -122,12 +120,14 @@ def write_tiles(
     written, each with its file as its ``path``. They keep their ids and their other columns.
 
     There is one file per row, so a tile on several sources has several. A file holds every band
-    of its source, and its pixels outside the tile's AOI are black. A row to skip gets no file and
-    is left out of the tiles returned, even if the tile's rows on other sources are kept.
+    of its source, and its pixels outside the tile's AOI are black.
+
+    A row is skipped if its ``skip_conditions`` say so (see ``grid_tiles``). It gets no file and is
+    left out of the tiles returned, even if the tile's rows on other sources are kept. The tiles
+    returned have no ``skip_conditions`` left, as they have been checked.
 
     - ``ground_resolution``, ``scale_factor``: those given to ``grid_tiles``. They are written in
       the file names (see ``NameConvention.get_tile_name``).
-    - ``conditions``: when to skip a row (see ``should_skip``). None skips none.
     - ``as_uint8``: convert the pixels to uint8 (see ``to_uint8``).
     - ``n_workers``: how many files are written at the same time.
 
@@ -147,10 +147,10 @@ def write_tiles(
     with ThreadPoolExecutor(max_workers=n_workers) as executor:
         tasks = []
         for _, tile in tiles.df.iterrows():
-            tasks.append(executor.submit(_write_one, tile, tiles.df.crs, conditions, as_uint8))
+            tasks.append(executor.submit(_write_one, tile, tiles.df.crs, as_uint8))
         georefs = pd.Series([task.result() for task in tasks], dtype=object)
 
-    # keep the rows that were written
+    # keep the rows that were written: they are checked, so they have no conditions left
     is_written = georefs.notna()
-    columns = {Col.GEOREF: georefs[is_written].to_list()}
+    columns = {Col.GEOREF: georefs[is_written].to_list(), Col.SKIP_CONDITIONS: None}
     return tiles.select(np.flatnonzero(is_written), columns=columns)

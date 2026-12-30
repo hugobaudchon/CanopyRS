@@ -123,8 +123,11 @@ def test_pixels_outside_the_aoi_are_black(rgb_raster, tmp_path):
 
 def test_empty_tiles_are_skipped(rgba_raster, tmp_path):
     # The left half is transparent: tiles 0 and 2.
-    written = write_tiles(_tiles(rgba_raster), tmp_path / "tiles", conditions=SKIP_HALF_EMPTY)
+    tiles = _tiles(rgba_raster, skip_conditions=SKIP_HALF_EMPTY)
+    written = write_tiles(tiles, tmp_path / "tiles")
     assert list(written.df[Col.TILE_ID]) == [1, 3]
+    # The tiles written are checked: they have no conditions left.
+    assert written.df[Col.SKIP_CONDITIONS].isna().all()
     assert len(list((tmp_path / "tiles").iterdir())) == 2
     # The files keep the alpha band.
     with rasterio.open(written.df[Col.PATH][0]) as src:
@@ -136,10 +139,10 @@ def test_no_tile_is_skipped_by_default(rgba_raster, tmp_path):
 
 
 def test_the_pixels_outside_the_aoi_count_as_empty(rgb_raster, tmp_path):
-    tiles = _tiles(rgb_raster)
+    tiles = _tiles(rgb_raster, skip_conditions=SKIP_HALF_EMPTY)
     aoi = gpd.GeoDataFrame(geometry=[box(0, 128, 50, 256)], crs="EPSG:32618")  # 39% of tile 0
     tiles = assign_to_aois(tiles, load_aois({"train": aoi}, tiles.df.crs))
-    written = write_tiles(tiles, tmp_path / "tiles", conditions=SKIP_HALF_EMPTY)
+    written = write_tiles(tiles, tmp_path / "tiles")
     assert len(written) == 0
 
 
@@ -175,7 +178,8 @@ def test_a_tile_on_two_sources_has_two_files(rgb_raster, tmp_path):
     assert written.df[Col.PATH][2].endswith("rgb_tile_noaoi_sf1p0_128_0_128_128_1.tif")
     assert written.df[Col.PATH][3].endswith("later_tile_noaoi_sf1p0_64_0_64_64_1.tif")
     # Only the empty date is skipped: the tiles stay, on the other one.
-    kept = write_tiles(tiles, tmp_path / "kept", conditions=SKIP_HALF_EMPTY)
+    tiles = grid_tiles(sources, tile_size=128, skip_conditions=SKIP_HALF_EMPTY)
+    kept = write_tiles(tiles, tmp_path / "kept")
     assert list(kept.df[Col.TILE_ID]) == [0, 1, 2, 3]
     assert list(kept.df[Col.TIMESTAMP]) == [2024] * 4
 

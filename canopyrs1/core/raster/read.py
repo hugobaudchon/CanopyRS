@@ -15,6 +15,8 @@ from rasterio.windows import Window
 from canopyrs1.core.geometry.georef import Georef
 from canopyrs1.core.types import CRSLike
 
+_KNOWN_SKIP_CONDITIONS = {"ignore_black_white_alpha_tiles_threshold"}
+
 
 def _same_crs(a: CRSLike | None, b: CRSLike | None) -> bool:
     """Return whether the CRSs ``a`` and ``b`` (strings, CRS objects or None) are the same."""
@@ -148,6 +150,16 @@ def get_alpha_band(src: DatasetReader) -> int | None:
     return None
 
 
+def check_skip_conditions(conditions: dict | None) -> None:
+    """Raise a ValueError if ``conditions`` has a key that ``should_skip`` doesn't know."""
+    unknown_conditions = set(conditions or {}) - _KNOWN_SKIP_CONDITIONS
+    if unknown_conditions:
+        raise ValueError(
+            f"Unknown skip conditions {sorted(unknown_conditions)}, "
+            f"expected {sorted(_KNOWN_SKIP_CONDITIONS)}"
+        )
+
+
 def should_skip(
     pixels: np.ndarray,
     conditions: dict | None,
@@ -165,15 +177,9 @@ def should_skip(
     empty dict never skips either. Raises a ValueError for any other key.
     """
     # check the conditions
-    known_conditions = {"ignore_black_white_alpha_tiles_threshold"}
+    check_skip_conditions(conditions)
     if not conditions:
         return False
-    unknown_conditions = set(conditions) - known_conditions
-    if unknown_conditions:
-        raise ValueError(
-            f"Unknown skip conditions {sorted(unknown_conditions)}, "
-            f"expected {sorted(known_conditions)}"
-        )
     threshold = conditions["ignore_black_white_alpha_tiles_threshold"]
     if threshold >= 1:
         return False

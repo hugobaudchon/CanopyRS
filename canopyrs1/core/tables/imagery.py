@@ -54,7 +54,7 @@ class Imagery(Table):
         file, None for windows), their ``source_path`` (the raster they were cut from, None if
         there is none), the ``bands`` to read (the same for every image), their ``modality`` and
         ``timestamp``. ``columns`` holds any other column, by its Col name:
-        ``{Col.LAZY_CONDITIONS: conditions}``. Every argument except ``georef`` and ``bands`` can
+        ``{Col.SKIP_CONDITIONS: conditions}``. Every argument except ``georef`` and ``bands`` can
         be one value for every image, or one per image."""
         georef = list(georef)
         crs = georef[0]["crs"] if georef else None  # the table's CRS: its first image's
@@ -187,7 +187,10 @@ class Sources(Imagery):
 class Tiles(Imagery):
     """The images the models read: grid tiles of a source (windows, or files on disk), or images
     read from a folder. A tile is a window on the ground: it has one row per source it is seen on
-    (a date, a modality), and these rows share its ``tile_id``."""
+    (a date, a modality), and these rows share its ``tile_id``.
+
+    A row with ``skip_conditions`` hasn't been checked yet: the step that reads its pixels drops
+    it if it is to be skipped (see ``read_image``)."""
 
     id_column = Col.TILE_ID
     view_columns = (Col.SOURCE_ID, Col.TIMESTAMP, Col.MODALITY)
