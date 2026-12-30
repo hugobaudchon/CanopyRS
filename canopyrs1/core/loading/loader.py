@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 
 from canopyrs1.core.loading.blocks import (
+    MAX_MB,
     Block,
     ImageToRead,
     assemble_image,
@@ -61,6 +62,7 @@ class ImageLoader:
         n_reading_threads: int = 8,
         n_preprocessing_threads: int = 4,
         n_images_ahead: int = 16,
+        max_mb: float = MAX_MB,
     ):
         """Find what to read for ``images``, a table of tiles or crops, without reading any pixel.
 
@@ -69,13 +71,15 @@ class ImageLoader:
         - ``n_preprocessing_threads``: how many images are prepared at the same time.
         - ``n_images_ahead``: how many images are prepared before they are needed. They are in
           memory at the same time.
+        - ``max_mb``: how much memory the blocks can take (see ``plan_reads``). The blocks read
+          ahead, two per reading thread, and the images ahead come on top of it.
 
         Raises a ValueError if an image has no file."""
         self.images = images
         self.n_reading_threads = n_reading_threads
         self.n_preprocessing_threads = n_preprocessing_threads
         self.n_images_ahead = n_images_ahead
-        self.images_to_read = plan_reads(images)
+        self.images_to_read = plan_reads(images, max_mb)
 
     def __len__(self) -> int:
         return len(self.images_to_read)

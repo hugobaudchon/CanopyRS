@@ -26,10 +26,16 @@ from canopyrs1.core.raster.open import open_raster
 from canopyrs1.core.raster.read import read_window
 from canopyrs1.core.tables.imagery import Imagery
 
-# The width and height of a block, in pixels of the images, so after resampling. For a raster stored
-# in strips, only the height counts: a block is as wide as its images (see _get_block_shape). In
+# The width and height of a block, in pixels of the images (so after resampling). In
 # tests1/benchmarks/loading.py, 4096 was slower for a raster on the cloud.
 BLOCK_SIZE = 2048
+
+# A raster stored in strips is read in wide blocks. They are less high, to hold as many pixels, but
+# never under this height: a strip that is in two blocks is decoded twice.
+MIN_BLOCK_HEIGHT = 256
+
+# How much memory the blocks can take at the same time, in MB (see plan_reads).
+MAX_MB = 2048
 
 
 @dataclass(frozen=True, eq=False)
@@ -59,15 +65,24 @@ class ImageToRead:
     blocks: list[Block]
 
 
-# The columns only used while finding the blocks, in a table with a row per image.
+# The columns of the table of windows (see _get_windows), which has a row per image.
+_ID = "id"  # shared by the rows of a tile, such as its dates
 _NEEDS_ALPHA = "needs_alpha"
-_GRID = "grid"
-_WINDOW = "window"
-# Images with the same values in these columns can share their blocks.
-_SHARED = [Col.PATH, Col.BANDS, _NEEDS_ALPHA, _GRID]
+_PIXEL_GRID = "pixel_grid"
+_COL = "col"
+_ROW = "row"
+_WIDTH = "width"
+_HEIGHT = "height"
+_WINDOW = "window"  # the four columns above, as a Window
+_BYTES_PER_ROW = "bytes_per_row"  # the memory taken by a row of its pixels
+_SECTION = "section"  # see _find_sections
+_FIRST_BLOCK = "first_block"
+
+# Images can share their blocks if they have the same values in these columns.
+_READ_TOGETHER = [Col.PATH, Col.BANDS, _NEEDS_ALPHA, _PIXEL_GRID]
 
 
-def _find_in_grid(georef: Georef) -> tuple[tuple, int, int]:
+def _find_pixel_grid(georef: Georef) -> tuple[tuple, int, int]:
     """Return the pixel grid of the image described by ``georef``, and the column and row of the
     grid where the image starts. Two images have the same grid if their pixels line up."""
     a, b, x, d, e, y = georef["transform"]
@@ -79,57 +94,84 @@ def _find_in_grid(georef: Georef) -> tuple[tuple, int, int]:
     # pixels line up if they have the same size, and start at the same fraction of a pixel
     whole_col, whole_row = math.floor(col), math.floor(row)
     fractions = (round(col - whole_col, 3), round(row - whole_row, 3))
-    grid = (georef["crs"], a, b, d, e, fractions)
-    return grid, whole_col, whole_row
+    pixel_grid = (georef["crs"], a, b, d, e, fractions)
+    return pixel_grid, whole_col, whole_row
 
 
-def _locate_images(images: Imagery) -> pd.DataFrame:
-    """Return a table with, for each image, what it shares with others (the ``_SHARED`` columns),
-    its georef, and its window: where it is, counted from the first column and row of the images
-    it can share blocks with. Raises a ValueError if an image has no file."""
+def _get_windows(images: Imagery) -> pd.DataFrame:
+    """Return a table with the window of each image, sorted by id. Its index is the row number of
+    the image in ``images``. Images that can be read together have their windows in the same pixels,
+    counted from the first column and row of them all. Raises a ValueError if an image has no
+    file."""
     paths = images.get_disk_paths()
     if paths.isna().any():
         raise ValueError("Some images have neither a file nor a source file")
 
-    # find what each image shares with others, and where it starts in its grid
-    located = pd.DataFrame(
-        [_find_in_grid(georef) for georef in images.df[Col.GEOREF]],
-        columns=[_GRID, "col", "row"],
-    )
-    located[Col.PATH] = paths.to_list()
-    located[Col.BANDS] = [tuple(bands) for bands in images.df[Col.BANDS]]
-    located[_NEEDS_ALPHA] = False
-    if Col.SKIP_CONDITIONS in images.df.columns:
-        located[_NEEDS_ALPHA] = images.df[Col.SKIP_CONDITIONS].notna().to_list()
-    located[Col.GEOREF] = images.df[Col.GEOREF].to_list()
+    rows = []
+    for path, (_, image) in zip(paths, images.df.iterrows()):
+        georef = image[Col.GEOREF]
+        pixel_grid, col, row = _find_pixel_grid(georef)
+        needs_alpha = pd.notna(image.get(Col.SKIP_CONDITIONS))
+        n_bands = len(image[Col.BANDS]) + needs_alpha
+        rows.append(
+            {
+                _ID: image[images.id_column],
+                Col.PATH: path,
+                Col.BANDS: tuple(image[Col.BANDS]),
+                _NEEDS_ALPHA: needs_alpha,
+                Col.GEOREF: georef,
+                _PIXEL_GRID: pixel_grid,
+                _COL: col,
+                _ROW: row,
+                _WIDTH: georef["width"],
+                _HEIGHT: georef["height"],
+                _BYTES_PER_ROW: georef["width"] * n_bands * np.dtype(georef["dtype"]).itemsize,
+            }
+        )
+    windows = pd.DataFrame(rows)
 
-    # count from the first column and row
-    first = located.groupby(_SHARED, sort=False)[["col", "row"]].transform("min")
-    cols = (located["col"] - first["col"]).to_list()
-    rows = (located["row"] - first["row"]).to_list()
-    located[_WINDOW] = [
-        Window(col, row, georef["width"], georef["height"])
-        for col, row, georef in zip(cols, rows, located[Col.GEOREF])
-    ]
-    return located.drop(columns=["col", "row"])
+    # count the columns and rows from the first ones
+    first = windows.groupby(_READ_TOGETHER, sort=False)[[_COL, _ROW]].transform("min")
+    windows[[_COL, _ROW]] = windows[[_COL, _ROW]] - first
+    places = windows[[_COL, _ROW, _WIDTH, _HEIGHT]]
+    windows[_WINDOW] = [Window(*place) for place in places.itertuples(index=False)]
+    return windows.sort_values(_ID, kind="stable")
 
 
-def _get_block_shape(located: pd.DataFrame) -> tuple[int, int]:
-    """Return the height and width of the blocks to read the images ``located`` in, which are all
-    in the same file. A block is at least as large as the file's own blocks, since these can only
-    be decoded whole. For a file stored in strips, it is as wide as all the images together."""
-    windows = located[_WINDOW]
-    images_width = max(window.col_off + window.width for window in windows)
+def _find_sections(windows: pd.DataFrame, max_mb: float) -> pd.Series:
+    """Return the section each image is in. A raster has several sections, side by side, if a row of
+    blocks across all of it would take more than ``max_mb``. All the rows of a tile, such as its
+    dates, are in the same section, and count in the memory."""
+    tiles = windows.groupby(_ID)
 
-    # read an image alone in its file at once, without opening the file to see how it is stored
-    if len(located) == 1:
-        return windows.iloc[0].height, images_width
+    # find how wide a row of blocks can be. Blocks are at least as high as the images
+    bytes_per_pixel = (tiles[_BYTES_PER_ROW].sum() / tiles[_WIDTH].first()).max()
+    height = BLOCK_SIZE * math.ceil(windows[_HEIGHT].max() / BLOCK_SIZE)
+    max_width = max_mb * 1024**2 / (height * bytes_per_pixel)
 
-    with open_raster(located[Col.PATH].iloc[0]) as src:
+    # leave room for the images that end past their section, and for two blocks of the next row
+    section_width = int(max_width - windows[_WIDTH].max() - 2 * BLOCK_SIZE)
+    section_width = max(section_width, BLOCK_SIZE)
+    return tiles[_COL].transform("first") // section_width
+
+
+def _get_block_shape(windows: pd.DataFrame) -> tuple[int, int]:
+    """Return the height and width of the blocks to read ``windows`` in, which are all in the same
+    file. A block is at least as large as the blocks or strips of the file, since these can only be
+    decoded whole."""
+    images_height = int((windows[_ROW] + windows[_HEIGHT]).max())
+    images_width = int((windows[_COL] + windows[_WIDTH]).max())
+
+    # read a single image at once, without opening its file to see how it is stored
+    if len(windows) == 1:
+        return images_height, images_width
+
+    with open_raster(windows[Col.PATH].iloc[0]) as src:
         file_height, file_width = src.block_shapes[0]
         is_in_strips = file_width == src.width
-    height = max(BLOCK_SIZE, file_height)
-    width = images_width if is_in_strips else max(BLOCK_SIZE, file_width)
+
+    width = max(BLOCK_SIZE, images_width if is_in_strips else file_width)
+    height = max(BLOCK_SIZE**2 // width, MIN_BLOCK_HEIGHT, file_height)
     return height, width
 
 
@@ -148,22 +190,23 @@ def _split_window(window: Window, block_height: int, block_width: int) -> dict[t
     return parts
 
 
-def _make_blocks(located: pd.DataFrame) -> list[tuple[Block, list[int]]]:
-    """Return the blocks to read the images ``located`` in, each with the row numbers of the images
-    that need it. The images can all share their blocks (see ``_locate_images``)."""
-    path, bands, needs_alpha, _ = located[_SHARED].iloc[0]
-    first_window, first_georef = located[[_WINDOW, Col.GEOREF]].iloc[0]
-    block_height, block_width = _get_block_shape(located)
+def _make_blocks(windows: pd.DataFrame) -> list[tuple[Block, list[int]]]:
+    """Return the blocks to read ``windows`` in, row after row, each with the row numbers of the
+    images that need it. The images can all be read together (see ``_READ_TOGETHER``)."""
+    path, bands, needs_alpha, _ = windows[_READ_TOGETHER].iloc[0]
+    first_window, first_georef = windows[[_WINDOW, Col.GEOREF]].iloc[0]
+    block_height, block_width = _get_block_shape(windows)
 
     # find the images that need each block, and which part of it
     parts_of_block = defaultdict(dict)
-    for image_row, window in located[_WINDOW].items():
-        for place, part in _split_window(window, block_height, block_width).items():
-            parts_of_block[place][image_row] = part
+    for image_row, window in windows[_WINDOW].items():
+        for block_place, part in _split_window(window, block_height, block_width).items():
+            parts_of_block[block_place][image_row] = part
 
     # make each block just large enough for these parts
     blocks = []
-    for parts in parts_of_block.values():
+    for block_place in sorted(parts_of_block):
+        parts = parts_of_block[block_place]
         window = get_window_around(list(parts.values()))
         georef = window_georef(
             first_georef,
@@ -177,46 +220,46 @@ def _make_blocks(located: pd.DataFrame) -> list[tuple[Block, list[int]]]:
     return blocks
 
 
-def _sort_for_reading(located: pd.DataFrame, ids: np.ndarray) -> list[int]:
-    """Return the row numbers of the images ``located`` in the order to read them: raster after
-    raster, along each row of blocks, from left to right. A block is then needed for a short time
-    only. The rows with the same id in ``ids``, such as the dates of a tile, follow each other."""
-    windows = located[_WINDOW]
-    places = pd.DataFrame(
-        {
-            "raster": located.groupby(_SHARED, sort=False).ngroup(),
-            "block_row": [window.row_off // BLOCK_SIZE for window in windows],
-            "col": [window.col_off for window in windows],
-            "row": [window.row_off for window in windows],
-        }
-    )
-
-    # put every row of a tile at the place of its first one
-    places = places.groupby(ids).transform("first")
-    places["id"] = ids
-    return places.sort_values(list(places.columns), kind="stable").index.to_list()
-
-
-def plan_reads(images: Imagery) -> list[ImageToRead]:
+def plan_reads(images: Imagery, max_mb: float = MAX_MB) -> list[ImageToRead]:
     """Return the images of the table ``images``, in the order to read them, each with the blocks
     to put it together from. No pixel is read here.
 
     Images share their blocks if they are cut from the same file, in the same pixels and with the
     same bands. A block only covers the pixels its images need, so with scattered images, most of
-    what is between them isn't read. Raises a ValueError if an image has no file."""
+    what is between them isn't read.
+
+    The blocks needed at the same time take about ``max_mb`` at most. For this, a very wide raster
+    is read in several sections, side by side, and what tiles share across two sections is read
+    twice. A section is never narrower than a block, so a very low ``max_mb`` can be exceeded.
+
+    Raises a ValueError if an image has no file."""
     if len(images) == 0:
         return []
-    located = _locate_images(images)
+    windows = _get_windows(images)
+    windows[_SECTION] = _find_sections(windows, max_mb)
 
-    # find the blocks of each image
+    # cut each section of each raster into blocks
+    blocks = []
+    for _, group in windows.groupby([*_READ_TOGETHER, _SECTION], sort=False):
+        blocks.extend(_make_blocks(group))
+
+    # find the blocks of each image, and the number of its first one
     blocks_of_image = defaultdict(list)
-    for _, group in located.groupby(_SHARED, sort=False):
-        for block, image_rows in _make_blocks(group):
-            for row in image_rows:
-                blocks_of_image[row].append(block)
+    first_block = {}
+    for number, (block, image_rows) in enumerate(blocks):
+        for image_row in image_rows:
+            blocks_of_image[image_row].append(block)
+            first_block.setdefault(image_row, number)
 
-    order = _sort_for_reading(located, ids=images.df[images.id_column].to_numpy())
-    return [ImageToRead(row, located[_WINDOW][row], blocks_of_image[row]) for row in order]
+    # follow the order of the blocks, so that each is needed for a short time only. The rows of a
+    # tile, such as its dates, stay together
+    windows[_FIRST_BLOCK] = pd.Series(first_block)
+    windows[_FIRST_BLOCK] = windows.groupby(_ID)[_FIRST_BLOCK].transform("first")
+    windows = windows.sort_values(_FIRST_BLOCK, kind="stable")
+    return [
+        ImageToRead(image_row, window, blocks_of_image[image_row])
+        for image_row, window in windows[_WINDOW].items()
+    ]
 
 
 def read_block(block: Block) -> np.ndarray:

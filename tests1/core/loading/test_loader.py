@@ -26,12 +26,18 @@ from canopyrs1.core.tiling.grid import grid_tiles
 # The rasters are 256 x 256 pixels of 1 m, covering x and y from 0 to 256. The left half of
 # rgba_raster is transparent. They are stored in strips, and read in blocks of 40 rows.
 
+# The memory limits: one that changes nothing, and one so low that rasters are read in sections of
+# 40 pixels.
+NO_SECTIONS = 2048
+SMALL_SECTIONS = 0.001
+
 SKIP_HALF_EMPTY = {"ignore_black_white_alpha_tiles_threshold": 0.5}
 
 
 @pytest.fixture(autouse=True)
 def small_blocks(monkeypatch):
     monkeypatch.setattr(blocks, "BLOCK_SIZE", 40)
+    monkeypatch.setattr(blocks, "MIN_BLOCK_HEIGHT", 40)
 
 
 def _cut(rasters, tile_size=64, tile_overlap=0.5, **options):
@@ -101,11 +107,16 @@ def test_the_images_are_those_of_read_image(
     )
 
 
-def test_images_with_an_aoi_and_skip_conditions(rgba_raster):
+def test_a_low_memory_limit_does_not_change_the_images(rgb_raster):
+    _check_same_as_read_image(_cut(rgb_raster), max_mb=SMALL_SECTIONS)
+
+
+@pytest.mark.parametrize("max_mb", [NO_SECTIONS, SMALL_SECTIONS])
+def test_images_with_an_aoi_and_skip_conditions(rgba_raster, max_mb):
     tiles = _cut(rgba_raster, skip_conditions=SKIP_HALF_EMPTY)
     aoi = gpd.GeoDataFrame(geometry=[box(0, 100, 200, 256)], crs="EPSG:32618")
     tiles = assign_to_aois(tiles, load_aois({"train": aoi}, tiles.df.crs))
-    _check_same_as_read_image(tiles)
+    _check_same_as_read_image(tiles, max_mb=max_mb)
     # Some are skipped, and some aren't.
     skipped = [pixels is None for _, pixels in ImageLoader(tiles)]
     assert any(skipped) and not all(skipped)
@@ -117,15 +128,17 @@ def test_images_with_their_bands_in_another_order(rgba_raster):
     _check_same_as_read_image(tiles)
 
 
-def test_several_dates(rgb_raster, rgba_raster):
+@pytest.mark.parametrize("max_mb", [NO_SECTIONS, SMALL_SECTIONS])
+def test_several_dates(rgb_raster, rgba_raster, max_mb):
     tiles = _cut([rgb_raster, rgba_raster])
-    _check_same_as_read_image(tiles)
+    _check_same_as_read_image(tiles, max_mb=max_mb)
     # The dates of a tile follow each other.
-    ids = [tiles.df[Col.TILE_ID][row] for row, _ in ImageLoader(tiles)]
+    ids = [tiles.df[Col.TILE_ID][row] for row, _ in ImageLoader(tiles, max_mb=max_mb)]
     assert ids[::2] == ids[1::2]
 
 
-def test_crops(rgb_raster):
+@pytest.mark.parametrize("max_mb", [NO_SECTIONS, SMALL_SECTIONS])
+def test_crops(rgb_raster, max_mb):
     sources = Sources.from_paths(rgb_raster)
     tiles = grid_tiles(sources, tile_size=256)
     corners = np.random.default_rng(0).uniform(0, 240, (50, 2))
@@ -134,7 +147,7 @@ def test_crops(rgb_raster):
         geometry=trees, geom_kind="box", crs="EPSG:32618", columns={Col.TILE_ID: 0}
     )
     crops, _ = object_crops(objects, tiles, sources, tile_size=32)
-    _check_same_as_read_image(crops)
+    _check_same_as_read_image(crops, max_mb=max_mb)
 
 
 def test_the_images_of_a_folder(tiles_dir):
@@ -203,10 +216,11 @@ def test_rule_1_memory_is_limited(tmp_path, monkeypatch):
     assert 8 <= most_images <= 10
 
 
-def test_rule_2_each_block_is_read_once(rgb_raster, slow_reads):
+@pytest.mark.parametrize("max_mb", [NO_SECTIONS, SMALL_SECTIONS])
+def test_rule_2_each_block_is_read_once(rgb_raster, slow_reads, max_mb):
     tiles = _cut(rgb_raster, tile_overlap=0.75)
-    list(ImageLoader(tiles))
-    expected = {block.window for image in plan_reads(tiles) for block in image.blocks}
+    list(ImageLoader(tiles, max_mb=max_mb))
+    expected = {block.window for image in plan_reads(tiles, max_mb) for block in image.blocks}
     assert len(slow_reads) == len(expected)
     assert {block.window for block in slow_reads} == expected
 
@@ -311,6 +325,7 @@ def test_the_pixels_are_right_from_a_busy_server(rgb_raster, busy_server):
 def test_threads_read_at_the_same_time(rgb_raster, slow_reads, monkeypatch):
     # 256 rows in blocks of 10: 26 reads of 20 ms, so 0.5 s one after the other.
     monkeypatch.setattr(blocks, "BLOCK_SIZE", 10)
+    monkeypatch.setattr(blocks, "MIN_BLOCK_HEIGHT", 10)
     tiles = _cut(rgb_raster, tile_overlap=0)
     durations = {}
     for n_threads in (1, 8):
