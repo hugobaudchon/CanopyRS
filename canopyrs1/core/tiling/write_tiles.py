@@ -1,0 +1,156 @@
+"""Writing tiles to disk, one GeoTIFF file per tile row."""
+
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+import rasterio
+
+from canopyrs1.core.constants import Col
+from canopyrs1.core.geometry.georef import Georef, crs_to_pixel, get_footprints
+from canopyrs1.core.naming import NameConvention
+from canopyrs1.core.raster.conversion import to_uint8
+from canopyrs1.core.raster.resampling import get_resampled_georef
+from canopyrs1.core.raster.write import write_raster
+from canopyrs1.core.tables.imagery import Tiles
+from canopyrs1.core.tiling.read_image import read_image
+from canopyrs1.core.types import CRSLike, PathLike
+
+
+def _get_first_pixel(georef: Georef, raster: Georef) -> tuple[int, int]:
+    """Return the column and row of ``raster`` where the tile described by ``georef`` starts.
+    Raises a ValueError if their pixels don't have the same size."""
+    # move the tile to the raster's pixels
+    footprint = get_footprints([georef], georef["crs"])
+    if georef["crs"] is not None:
+        footprint = footprint.to_crs(raster["crs"])
+    footprint = crs_to_pixel(footprint.iloc[0], raster)
+
+    # Check the pixel sizes. On a second source they can be a few percent off, as a tile needs a
+    # whole number of pixels.
+    raster_pixels_per_tile_pixel = footprint.area / (georef["width"] * georef["height"])
+    if not 0.9 < raster_pixels_per_tile_pixel < 1.1:
+        raise ValueError(
+            "The tiles' pixels aren't of the resolution given: pass the ground_resolution or "
+            "scale_factor the tiles were cut at"
+        )
+
+    col, row = footprint.exterior.coords[0]  # a footprint starts at its top-left corner
+    return round(col), round(row)
+
+
+def _get_file_names(
+    tiles: gpd.GeoDataFrame,
+    ground_resolution: float | None,
+    scale_factor: float | None,
+) -> list[str]:
+    """Return the file name of each of ``tiles`` (see ``NameConvention.get_tile_name``). Raises a
+    ValueError if two of them have the same."""
+    # get the georef of each source file, at the tiles' resolution
+    rasters = {}
+    for source_path in tiles[Col.SOURCE_PATH].unique():
+        with rasterio.open(source_path) as src:
+            rasters[source_path] = get_resampled_georef(
+                src,
+                ground_resolution=ground_resolution,
+                scale_factor=scale_factor,
+            )
+
+    names = []
+    for _, tile in tiles.iterrows():
+        source_path = tile[Col.SOURCE_PATH]
+        georef = tile[Col.GEOREF]
+        col, row = _get_first_pixel(georef, rasters[source_path])
+        product_name = NameConvention.get_product_name(source_path)
+        name = NameConvention.get_tile_name(
+            product_name,
+            col=col,
+            row=row,
+            width=georef["width"],
+            height=georef["height"],
+            tile_id=tile[Col.TILE_ID],
+            aoi=tile.get(Col.AOI),
+            ground_resolution=ground_resolution,
+            scale_factor=scale_factor,
+        )
+        names.append(name)
+
+    if len(set(names)) < len(names):
+        raise ValueError(
+            "Two tiles would be written to the same file: give their source files different names"
+        )
+    return names
+
+
+def _write_one(
+    tile: pd.Series,
+    crs: CRSLike | None,
+    conditions: dict | None,
+    as_uint8: bool,
+) -> Georef | None:
+    """Write ``tile``, a row of a tiles table in ``crs``, to its ``path``, and return the georef of
+    the file. If the tile is to be skipped (see ``should_skip``), write nothing and return None."""
+    with rasterio.open(tile[Col.SOURCE_PATH]) as src:
+        pixels = read_image(src, tile, crs, conditions=conditions, all_bands=True)
+        colorinterp = list(src.colorinterp)
+    if pixels is None:
+        return None
+
+    # convert the pixels: the source's nodata value may not exist in uint8
+    georef = tile[Col.GEOREF]
+    if as_uint8 and pixels.dtype != np.uint8:
+        pixels = to_uint8(pixels, nodata=georef["nodata"])
+        georef = {**georef, "dtype": "uint8", "nodata": None}
+
+    write_raster(tile[Col.PATH], pixels, georef, colorinterp=colorinterp)
+    return georef
+
+
+def write_tiles(
+    tiles: Tiles,
+    folder: PathLike,
+    *,
+    ground_resolution: float | None = None,
+    scale_factor: float | None = None,
+    conditions: dict | None = None,
+    as_uint8: bool = False,
+    n_workers: int = 8,
+) -> Tiles:
+    """Write ``tiles`` to GeoTIFF files in ``folder``, creating it if needed, and return the tiles
+    written, each with its file as its ``path``. They keep their ids and their other columns.
+
+    There is one file per row, so a tile on several sources has several. A file holds every band
+    of its source, and its pixels outside the tile's AOI are black. A row to skip gets no file and
+    is left out of the tiles returned, even if the tile's rows on other sources are kept.
+
+    - ``ground_resolution``, ``scale_factor``: those given to ``grid_tiles``. They are written in
+      the file names (see ``NameConvention.get_tile_name``).
+    - ``conditions``: when to skip a row (see ``should_skip``). None skips none.
+    - ``as_uint8``: convert the pixels to uint8 (see ``to_uint8``).
+    - ``n_workers``: how many files are written at the same time.
+
+    Raises a ValueError if a tile has no ``source_path``, if the tiles weren't cut at the
+    resolution given, or if two rows would have the same file name."""
+    if tiles.df[Col.SOURCE_PATH].isna().any():
+        raise ValueError("Only tiles cut from a source can be written: some have no source_path")
+
+    # choose each row's file
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    names = _get_file_names(tiles.df, ground_resolution, scale_factor)
+    paths = [str(folder / name) for name in names]
+    tiles = tiles.select(range(len(tiles)), columns={Col.PATH: paths})
+
+    # write the files in parallel
+    with ThreadPoolExecutor(max_workers=n_workers) as executor:
+        tasks = []
+        for _, tile in tiles.df.iterrows():
+            tasks.append(executor.submit(_write_one, tile, tiles.df.crs, conditions, as_uint8))
+        georefs = pd.Series([task.result() for task in tasks], dtype=object)
+
+    # keep the rows that were written
+    is_written = georefs.notna()
+    columns = {Col.GEOREF: georefs[is_written].to_list()}
+    return tiles.select(np.flatnonzero(is_written), columns=columns)

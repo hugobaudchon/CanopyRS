@@ -1,4 +1,4 @@
-"""A tile written by write_tile is the same file as geodataset's: same pixels, georef and colour
+"""A tile written by write_raster is the same file as geodataset's: same pixels, georef and colour
 tags."""
 
 import numpy as np
@@ -10,7 +10,7 @@ from geodataset.geodata import Raster
 
 from canopyrs1.core.geometry.georef import read_georef, window_georef
 from canopyrs1.core.raster.read import read_window
-from canopyrs1.core.raster.write import write_tile
+from canopyrs1.core.raster.write import write_raster
 
 WINDOWS = [(0, 0, 64, 64), (100, 30, 50, 70), (-20, -10, 64, 64)]
 
@@ -39,7 +39,7 @@ def test_same_file_as_geodataset(raster, window, request, tmp_path):
             width=width,
             height=height,
         )
-        new_path = write_tile(
+        new_path = write_raster(
             new_folder / "tile.tif",
             read_window(src, georef),
             georef,

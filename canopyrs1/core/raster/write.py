@@ -9,7 +9,7 @@ from canopyrs1.core.geometry.georef import Georef
 from canopyrs1.core.types import PathLike
 
 
-def write_tile(
+def write_raster(
     path: PathLike,
     pixels: np.ndarray,
     georef: Georef,
