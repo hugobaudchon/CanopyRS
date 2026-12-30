@@ -2,6 +2,7 @@ import geopandas as gpd
 import numpy as np
 import pytest
 import rasterio
+from affine import Affine
 from rasterio.transform import from_origin
 from shapely.geometry import box
 
@@ -160,12 +161,44 @@ def test_a_coarser_modality_shows_the_same_ground_in_fewer_pixels(rgb_raster, tm
     assert list(heights[Col.BANDS]) == [[1, 2, 3]] * 4  # the bands the CHM source was given
 
 
-def test_the_same_ground_in_a_whole_number_of_pixels(rgb_raster, tmp_path):
-    # 128 m in 3 m pixels is 42.7 pixels: 43 pixels of a little under 3 m.
-    other = _raster(tmp_path / "3m.tif", gsd=3.0, size=86)
+def test_the_tiles_of_another_source_are_whole_pixels_of_it(rgb_raster, tmp_path):
+    # Windows of 128 m every 32 m, over pixels of 3 m starting 1 m to the right.
+    other = _raster(tmp_path / "3m.tif", x0=1, gsd=3.0, size=86)
     sources = Sources.from_paths([rgb_raster, other], timestamp=[0, 1])
-    georef = _tiles_of(grid_tiles(sources, tile_size=128), sources, 1)[Col.GEOREF].iloc[0]
-    assert georef["width"] == 43 and georef["transform"][0] == pytest.approx(128 / 43)
+    tiles = grid_tiles(sources, tile_size=128, tile_overlap=0.75)
+    georefs = list(_tiles_of(tiles, sources, 1)[Col.GEOREF])
+    # 128 m is 42.7 pixels: all have 43 of them, and the pixels keep their size.
+    assert {(g["width"], g["height"]) for g in georefs} == {(43, 43)}
+    assert {(g["transform"][0], g["transform"][4]) for g in georefs} == {(3.0, -3.0)}
+    # The windows start at x = 0, 32 and 64: the closest pixels are at 1, 31 and 64.
+    assert [g["transform"][2] for g in georefs[:3]] == [1, 31, 64]
+    # And at y = 256 and 224: the closest pixels are at 256 and 223.
+    assert sorted({g["transform"][5] for g in georefs}, reverse=True)[:2] == [256, 223]
+
+
+def test_a_rotated_source_has_tiles_along_the_main_grid(rgb_raster, tmp_path):
+    # Pixels of 2 m, turned by 30 degrees around the middle of the main source.
+    rotated = tmp_path / "rotated.tif"
+    turn = Affine.translation(128, 128) * Affine.rotation(30) * Affine.translation(-128, 128)
+    with rasterio.open(
+        rotated,
+        "w",
+        driver="GTiff",
+        width=128,
+        height=128,
+        count=3,
+        dtype="uint8",
+        crs="EPSG:32618",
+        transform=turn * Affine.scale(2, -2),
+    ) as dst:
+        dst.write(np.ones((3, 128, 128), dtype=np.uint8))
+    sources = Sources.from_paths([rgb_raster, rotated], timestamp=[0, 1])
+    tiles = grid_tiles(sources, tile_size=128)
+    main, second = _tiles_of(tiles, sources, 0), _tiles_of(tiles, sources, 1)
+    assert len(second) == 4
+    for a, b in zip(main[Col.GEOREF], second[Col.GEOREF]):
+        assert (b["width"], b["height"]) == (64, 64)
+        assert get_footprint(b).equals(get_footprint(a))
 
 
 def test_the_grid_only_covers_the_main_source(rgb_raster, tmp_path):

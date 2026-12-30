@@ -77,6 +77,13 @@ def read_georef(src: DatasetReader | WarpedVRT) -> Georef:
     )
 
 
+def is_north_up(georef: Georef) -> bool:
+    """Return whether the image described by ``georef`` has its rows going east and its columns
+    going south, as most rasters: it isn't rotated or flipped."""
+    a, b, _, d, e, _ = georef["transform"]
+    return a > 0 and b == 0 and d == 0 and e < 0
+
+
 def window_georef(
     georef: Georef,
     *,

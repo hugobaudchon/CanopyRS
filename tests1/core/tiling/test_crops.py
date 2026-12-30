@@ -297,11 +297,12 @@ def test_a_crop_has_a_row_per_source_of_its_tile(rgb_raster, tmp_path):
     assert list(crops.df[Col.TIMESTAMP]) == [2024, 2025, 2024, 2025]
     later = str(tmp_path / "later.tif")
     assert list(crops.df[Col.SOURCE_PATH]) == [str(rgb_raster), later] * 2
-    # The same ground, in each source's own pixels.
+    # The same ground, in whole pixels of each source.
     assert [g["width"] for g in crops.df[Col.GEOREF]] == [64, 32, 64, 32]
     assert [g["transform"][0] for g in crops.df[Col.GEOREF]] == pytest.approx([1, 2, 1, 2])
     assert crops.df.geometry[0].equals(box(68, 69, 132, 133))
-    assert crops.df.geometry[1].hausdorff_distance(crops.df.geometry[0]) < 1e-6
+    # Its top, at y = 133, is in the middle of a 2 m pixel of the later source: it moves to 132.
+    assert crops.df.geometry[1].equals(box(68, 68, 132, 132))
     # One crop per object.
     assert list(cropped_objects.df[Col.CROP_ID]) == [0, 1]
 

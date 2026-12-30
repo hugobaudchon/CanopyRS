@@ -1,10 +1,11 @@
 """Cutting the sources of one place into tiles along the same lines on the ground, as windows:
 no pixel is read.
 
-- The pixel grid is the main source's pixels at the requested resolution: its CRS, its pixel size
+- The main grid is the main source's pixels at the requested resolution: its CRS, its pixel size
   and its starting corner.
-- The tile windows are the squares the tiles are cut along, laid over the pixel grid.
-- A tile is one tile window on one source.
+- The tile windows are the squares the tiles are cut along, laid over the main grid.
+- Each source has its own pixel grid, and its tiles are whole pixels of it. Neighbouring tiles then
+  share their pixels, so they can be read together.
 """
 
 import math
@@ -15,6 +16,7 @@ from pathlib import Path
 import geopandas as gpd
 import numpy as np
 import rasterio
+from affine import Affine
 from shapely.geometry.base import BaseGeometry
 
 from canopyrs1.core.constants import Col
@@ -22,6 +24,7 @@ from canopyrs1.core.geometry.georef import (
     Georef,
     crs_to_pixel,
     get_footprint,
+    is_north_up,
     resize_georef,
     window_georef,
 )
@@ -32,16 +35,16 @@ from canopyrs1.core.tables.imagery import Sources, Tiles
 
 
 def _tile_windows(
-    pixel_grid: Georef,
+    main_grid: Georef,
     area: BaseGeometry,
     tile_size: int,
     step: int,
 ) -> list[Georef]:
-    """Return the tile windows over ``pixel_grid`` covering ``area`` (in the pixel grid's CRS),
-    row after row: ``tile_size`` pixels wide, every ``step`` pixels from the pixel grid's top-left
+    """Return the tile windows over ``main_grid`` covering ``area`` (in the main grid's CRS),
+    row after row: ``tile_size`` pixels wide, every ``step`` pixels from the main grid's top-left
     pixel, starting before it or going past its last pixel where ``area`` does."""
     # find the rows and columns of tile windows the area needs, past rounding errors
-    min_col, min_row, max_col, max_row = crs_to_pixel(area, pixel_grid).bounds
+    min_col, min_row, max_col, max_row = crs_to_pixel(area, main_grid).bounds
     cols = range(math.floor(min_col / step + 1e-9), math.ceil(max_col / step - 1e-9))
     rows = range(math.floor(min_row / step + 1e-9), math.ceil(max_row / step - 1e-9))
 
@@ -49,7 +52,7 @@ def _tile_windows(
     for row in rows:
         for col in cols:
             window = window_georef(
-                pixel_grid,
+                main_grid,
                 col_off=col * step,
                 row_off=row * step,
                 width=tile_size,
@@ -59,18 +62,18 @@ def _tile_windows(
     return windows
 
 
-def _footprints_in_pixel_grid(
+def _footprints_in_main_grid(
     sources: Sources,
-    pixel_grid: Georef,
+    main_grid: Georef,
     main_source: int,
 ) -> gpd.GeoSeries:
-    """Return every source's footprint in the CRS of ``pixel_grid``, the main source's being the
-    pixel grid's own extent."""
+    """Return every source's footprint in the CRS of ``main_grid``, the main source's being the
+    main grid's own extent."""
     footprints = sources.df.geometry
     if sources.df.crs is not None:
-        footprints = footprints.to_crs(pixel_grid["crs"])
+        footprints = footprints.to_crs(main_grid["crs"])
     footprints = gpd.GeoSeries(footprints.to_numpy())
-    footprints[main_source] = get_footprint(pixel_grid)
+    footprints[main_source] = get_footprint(main_grid)
     return footprints
 
 
@@ -110,15 +113,51 @@ def _tile_pixel_sizes(
     return [float(ground_resolution)] * len(sources)
 
 
-def get_pixel_grid(
+def _get_source_grid(
+    source: Georef,
+    main_grid: Georef,
+    pixel_size: float,
+    main_pixel_size: float,
+    keeps_its_pixels: bool,
+) -> Georef:
+    """Return the pixel grid of ``source``, a source other than the main one, with its bands, dtype
+    and nodata. ``pixel_size`` and ``main_pixel_size`` are those of its tiles and of the main
+    source's, and ``keeps_its_pixels`` says that no other size was asked for."""
+    # moving a source to another CRS can change its pixel size by up to 0.1%
+    has_same_pixel_size = math.isclose(pixel_size, main_pixel_size, rel_tol=1e-3)
+    has_same_crs = source["crs"] == main_grid["crs"]
+    has_same_directions = is_north_up(source) and is_north_up(main_grid)
+
+    if has_same_pixel_size:
+        # use the main grid: both sources then have exactly the same tiles
+        grid = main_grid
+    elif keeps_its_pixels and has_same_crs and has_same_directions:
+        # use the source's own pixels: they are read without resampling
+        grid = source
+    else:
+        # use the main grid, in larger or smaller pixels
+        factor = main_pixel_size / pixel_size
+        width = max(1, round(main_grid["width"] * factor))
+        height = max(1, round(main_grid["height"] * factor))
+        grid = resize_georef(main_grid, width, height)
+
+    return {
+        **grid,
+        "count": source["count"],
+        "dtype": source["dtype"],
+        "nodata": source["nodata"],
+    }
+
+
+def get_pixel_grids(
     sources: Sources,
     main_source: int,
     ground_resolution: float | Sequence[float] | None,
     scale_factor: float | None,
-) -> tuple[Georef, gpd.GeoSeries, list[float]]:
-    """Return the pixel grid of ``sources`` (the pixels of the main one, the row ``main_source``),
-    each source's footprint in the pixel grid's CRS, and each source's pixel size in it. The
-    parameters, the warning and the errors are those of ``grid_tiles``."""
+) -> tuple[list[Georef], gpd.GeoSeries]:
+    """Return the pixel grid of each of ``sources``, and its footprint in the CRS of the main grid,
+    that of the row ``main_source``. The parameters, the warning and the errors are those of
+    ``grid_tiles``."""
     # check the main source and the resolutions
     if not 0 <= main_source < len(sources):
         raise ValueError(f"main_source {main_source} isn't one of the {len(sources)} sources")
@@ -131,57 +170,55 @@ def get_pixel_grid(
             f"{len(sources)} sources"
         )
 
-    # make the pixel grid: the main source's pixels at the requested resolution
+    # make the main grid: the main source's pixels at the requested resolution
     main_resolution = ground_resolution[main_source] if has_one_per_source else ground_resolution
     with rasterio.open(sources.get_disk_paths()[main_source]) as src:
-        pixel_grid = get_resampled_georef(
+        main_grid = get_resampled_georef(
             src,
             ground_resolution=main_resolution,
             scale_factor=scale_factor,
         )
 
-    # find where each source is on the pixel grid, and the pixel size of its tiles
-    footprints = _footprints_in_pixel_grid(sources, pixel_grid, main_source)
+    # find where each source is on the main grid, and the pixel size of its tiles
+    footprints = _footprints_in_main_grid(sources, main_grid, main_source)
     pixel_sizes = _tile_pixel_sizes(sources, footprints, ground_resolution)
-    return pixel_grid, footprints, pixel_sizes
+
+    # make the grid of each source
+    grids = []
+    for row, source in enumerate(sources.df[Col.GEOREF]):
+        if row == main_source:
+            grids.append(main_grid)
+            continue
+        grid = _get_source_grid(
+            source,
+            main_grid,
+            pixel_size=pixel_sizes[row],
+            main_pixel_size=pixel_sizes[main_source],
+            keeps_its_pixels=ground_resolution is None,
+        )
+        grids.append(grid)
+    return grids, footprints
 
 
-def _same_ground_on_source(window: Georef, source: Georef, pixel_size: float) -> Georef:
-    """Return the georef of the ground of a tile ``window`` on another source: in pixels of about
-    ``pixel_size`` (in the window's CRS units), a whole number of them, with the source's bands,
-    dtype and nodata."""
-    window_pixel_size = math.hypot(window["transform"][0], window["transform"][3])
-    factor = window_pixel_size / pixel_size
-    width = max(1, round(window["width"] * factor))
-    height = max(1, round(window["height"] * factor))
-    resized = resize_georef(window, width, height)
-    return {
-        **resized,
-        "count": source["count"],
-        "dtype": source["dtype"],
-        "nodata": source["nodata"],
-    }
+def get_window_on_grid(window: Georef, grid: Georef) -> Georef:
+    """Return the ground of ``window``, a window of the main grid, as the closest whole pixels of
+    ``grid``. Its edges are at most a pixel away from those of ``window``."""
+    # find where the window is, in pixels of the grid
+    window_to_grid = ~Affine(*grid["transform"]) * Affine(*window["transform"])
+    left, top = window_to_grid * (0, 0)
+    right, bottom = window_to_grid * (window["width"], window["height"])
 
+    # remove the rounding errors, so that all the windows of a size get the same number of pixels
+    width, height = round(right - left, 6), round(bottom - top, 6)
+    left, top = round(left, 6), round(top, 6)
 
-def get_georefs_on_sources(
-    windows: list[Georef],
-    pairs: list[tuple[int, int]],
-    sources: Sources,
-    pixel_sizes: list[float],
-    main_source: int,
-) -> list[Georef]:
-    """Return the georef of each (window, source) pair of row numbers in ``pairs``: the window
-    itself on the main source, the same ground on the others (see ``_same_ground_on_source``)."""
-    source_georefs = sources.df[Col.GEOREF]
-    georefs = []
-    for window_row, source_row in pairs:
-        georef = windows[window_row]
-        if source_row != main_source:
-            georef = _same_ground_on_source(
-                georef, source_georefs[source_row], pixel_sizes[source_row]
-            )
-        georefs.append(georef)
-    return georefs
+    return window_georef(
+        grid,
+        col_off=round(left),
+        row_off=round(top),
+        width=max(1, round(width)),
+        height=max(1, round(height)),
+    )
 
 
 def _get_conditions_per_source(
@@ -209,26 +246,29 @@ def _get_conditions_per_source(
 def _tiles_of_windows(
     tile_windows: list[Georef],
     sources: Sources,
+    grids: list[Georef],
     footprints: gpd.GeoSeries,
-    pixel_sizes: list[float],
-    main_source: int,
     conditions_per_source: list[dict | None],
 ) -> Tiles:
     """Return the tiles of the tile windows, window after window. A tile has a row per source
-    covering its window (see ``get_georefs_on_sources``). Each row has the window's number as its
-    ``tile_id``, its source's file as its ``source_path``, and its source's id, modality,
-    timestamp, bands and skip conditions."""
+    covering its window, cut along the source's pixel grid in ``grids``. Each row has the window's
+    number as its ``tile_id``, its source's file as its ``source_path``, and its source's id,
+    modality, timestamp, bands and skip conditions."""
     # find the sources each tile window covers, window after window
     areas = [get_footprint(window) for window in tile_windows]
     window_rows, source_rows = get_overlaps(areas, footprints)
-    pairs = list(zip(window_rows, source_rows))
+
+    # cut each window along the pixel grid of its source
+    georefs = []
+    for window_row, source_row in zip(window_rows, source_rows):
+        georefs.append(get_window_on_grid(tile_windows[window_row], grids[source_row]))
 
     # build a tile row for each, with its source's file, id, modality, timestamp, bands and
     # skip conditions
     per_tile = sources.df.iloc[source_rows]
     skip_conditions = [conditions_per_source[source_row] for source_row in source_rows]
     return Tiles.build(
-        georef=get_georefs_on_sources(tile_windows, pairs, sources, pixel_sizes, main_source),
+        georef=georefs,
         source_path=per_tile[Col.PATH].to_list(),
         modality=per_tile[Col.MODALITY].to_list(),
         timestamp=per_tile[Col.TIMESTAMP].to_list(),
@@ -258,8 +298,9 @@ def grid_tiles(
     source files: no pixel is read here. If there are no sources, the table returned is empty.
 
     The tile windows start at the main source's top-left corner and go row after row; the last
-    row and column can reach past its edges. On another source, a row shows the same ground at
-    that source's own pixel size.
+    row and column can reach past its edges. On another source, a row shows the same ground, in
+    whole pixels of that source: its edges can be up to a pixel away from the window's. With the
+    same pixel size for every source, it is exactly the same ground.
 
     - ``sources``: the rasters to tile.
     - ``tile_size``: the width and height of a tile on the main source, in pixels.
@@ -306,22 +347,21 @@ def grid_tiles(
     if len(sources) == 0:
         return Tiles.build(georef=[])
 
-    # the pixel grid, and each source's footprint and pixel size in it
-    pixel_grid, source_footprints, source_pixel_sizes = get_pixel_grid(
+    # the pixel grid of each source, and its footprint
+    grids, source_footprints = get_pixel_grids(
         sources, main_source, ground_resolution, scale_factor
     )
 
     # the tile windows: over the main source only, or over every source if asked. With overlapping
     # tiles, a window added above or left of the main source can still reach it
     area = source_footprints.union_all() if cover_all_sources else source_footprints[main_source]
-    tile_windows = _tile_windows(pixel_grid, area, tile_size, step)
+    tile_windows = _tile_windows(grids[main_source], area, tile_size, step)
 
     # a row per tile window and source covering it
     return _tiles_of_windows(
         tile_windows,
         sources,
+        grids,
         source_footprints,
-        source_pixel_sizes,
-        main_source,
         conditions_per_source,
     )

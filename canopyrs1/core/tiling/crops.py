@@ -1,7 +1,7 @@
 """Cutting one crop around each object, as a window: no pixel is read.
 
-- The pixel grid is the main source's pixels at the requested resolution, as in ``grid_tiles``.
-- A crop is a square of the pixel grid, centred on its object, on each source of its tile.
+- The main grid is the main source's pixels at the requested resolution, as in ``grid_tiles``.
+- A crop is a square of the main grid, centred on its object, on each source of its tile.
 """
 
 import math
@@ -18,7 +18,7 @@ from canopyrs1.core.geometry.georef import Georef, crs_to_pixel, get_pixel_footp
 from canopyrs1.core.geometry.shapes import get_largest_part
 from canopyrs1.core.tables.imagery import Crops, Sources, Tiles
 from canopyrs1.core.tables.objects import OBJECT_ROW, TILE_ROW, Objects
-from canopyrs1.core.tiling.grid import get_georefs_on_sources, get_pixel_grid
+from canopyrs1.core.tiling.grid import get_pixel_grids, get_window_on_grid
 
 # A column only used while cutting the crops: it is in none of the tables returned.
 _SHARE_INSIDE = "share_inside"
@@ -83,13 +83,13 @@ def _split_by_file(matches: gpd.GeoDataFrame) -> list[tuple[Sources, gpd.GeoData
 
 def _crop_window(
     shape: BaseGeometry,
-    pixel_grid: Georef,
+    main_grid: Georef,
     tile_size: int | None,
     variable_size: bool,
     pixel_buffer: int,
     min_tile_size: int | None,
 ) -> Georef:
-    """Return the square window to cut around ``shape`` (in pixels of ``pixel_grid``), centred on
+    """Return the square window to cut around ``shape`` (in pixels of ``main_grid``), centred on
     its largest part. The sizes are those of ``object_crops``."""
     shape = get_largest_part(shape)
     x, y = shape.centroid.x, shape.centroid.y
@@ -108,7 +108,7 @@ def _crop_window(
         size = tile_size
 
     return window_georef(
-        pixel_grid,
+        main_grid,
         col_off=math.floor(x - size / 2),
         row_off=math.floor(y - size / 2),
         width=size,
@@ -116,13 +116,13 @@ def _crop_window(
     )
 
 
-def _share_inside(shapes: np.ndarray, pixel_grid: Georef) -> np.ndarray:
-    """Return, for each of ``shapes`` (in pixels of ``pixel_grid``), the share of its area that
-    is inside the pixel grid, from 0 to 1. A shape without an area, such as a point, counts as
+def _share_inside(shapes: np.ndarray, main_grid: Georef) -> np.ndarray:
+    """Return, for each of ``shapes`` (in pixels of ``main_grid``), the share of its area that
+    is inside the main grid, from 0 to 1. A shape without an area, such as a point, counts as
     fully inside."""
     shapes = shapely.make_valid(shapes)
     area = shapely.area(shapes)
-    inside = shapely.area(shapely.intersection(shapes, get_pixel_footprint(pixel_grid)))
+    inside = shapely.area(shapely.intersection(shapes, get_pixel_footprint(main_grid)))
     return np.divide(inside, area, out=np.ones(len(shapes)), where=area > 0)
 
 
@@ -130,17 +130,18 @@ def _cut_from_sources(
     rows: gpd.GeoDataFrame,
     windows: list[Georef],
     sources: Sources,
-    pixel_sizes: list[float],
-    main_source: int,
+    grids: list[Georef],
 ) -> gpd.GeoDataFrame:
     """Return ``rows`` with the georef of their crop and the file it is cut from: the ground of
-    each row's window, on the row's source."""
+    each row's window, on the row's source and its pixel grid in ``grids``."""
     source_ids = pd.Index(sources.df[Col.SOURCE_ID])
     source_rows = source_ids.get_indexer(rows[Col.SOURCE_ID])
-    pairs = list(enumerate(source_rows))
+    georefs = []
+    for window, source_row in zip(windows, source_rows):
+        georefs.append(get_window_on_grid(window, grids[source_row]))
 
     rows = rows.copy()
-    rows[Col.GEOREF] = get_georefs_on_sources(windows, pairs, sources, pixel_sizes, main_source)
+    rows[Col.GEOREF] = georefs
     rows[Col.SOURCE_PATH] = sources.get_disk_paths().iloc[source_rows].to_list()
     return rows
 
@@ -165,7 +166,7 @@ def object_crops(
 
     Each crop is centred on its object (on its largest part, if it has several). It has one row
     per source its object is seen on (see ``Objects.match_tile_rows``). These rows share its
-    ``crop_id``: as for tiles, they are the same ground at each source's own pixel size. A crop is
+    ``crop_id``: as for tiles, they are the same ground in whole pixels of each source. A crop is
     cut from the source files, so it can reach past the edges of the tile.
 
     - ``objects``, ``tiles``: the objects to cut crops around, and the tiles they are on.
@@ -215,23 +216,22 @@ def object_crops(
     # cut the crops of each group
     cut_groups = []
     for group_sources, rows in groups:
-        pixel_grid, _, pixel_sizes = get_pixel_grid(
-            group_sources, main_source, ground_resolution, scale_factor
-        )
+        grids, _ = get_pixel_grids(group_sources, main_source, ground_resolution, scale_factor)
+        main_grid = grids[main_source]
         geometry = rows.geometry
         if geometry.crs is not None:
-            geometry = geometry.to_crs(pixel_grid["crs"])
-        shapes = crs_to_pixel(geometry, pixel_grid)
+            geometry = geometry.to_crs(main_grid["crs"])
+        shapes = crs_to_pixel(geometry, main_grid)
 
         windows = []
         for shape in shapes:
             window = _crop_window(
-                shape, pixel_grid, tile_size, variable_size, pixel_buffer, min_tile_size
+                shape, main_grid, tile_size, variable_size, pixel_buffer, min_tile_size
             )
             windows.append(window)
 
-        rows = _cut_from_sources(rows, windows, group_sources, pixel_sizes, main_source)
-        rows[_SHARE_INSIDE] = _share_inside(shapes, pixel_grid)
+        rows = _cut_from_sources(rows, windows, group_sources, grids)
+        rows[_SHARE_INSIDE] = _share_inside(shapes, main_grid)
         cut_groups.append(rows)
     crop_rows = pd.concat(cut_groups).sort_index()  # back in the objects' order
 
