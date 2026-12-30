@@ -20,6 +20,8 @@ def test_column_names():
         "SOURCE_ID": "source_id",
         "GEOREF": "georef",
         "BANDS": "bands",
+        "GROUND_RESOLUTION": "ground_resolution",
+        "SCALE_FACTOR": "scale_factor",
         "SKIP_CONDITIONS": "skip_conditions",
         "AOI": "aoi",
         "GEOMETRY": "geometry",

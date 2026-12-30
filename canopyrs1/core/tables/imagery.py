@@ -134,6 +134,31 @@ class Imagery(Table):
             timestamp=timestamp,
         )
 
+    @classmethod
+    def concat(cls, tables: Sequence["Imagery"]) -> "Imagery":
+        """Return one table with the images of all ``tables``, one after the other. They get new
+        ids, numbered from 0: rows sharing an id in a table still share one, and those of two tables
+        never do. The table is in the CRS of the first image. Raises a ValueError if there are no
+        tables, or if only some of them have a CRS."""
+        if len(tables) == 0:
+            raise ValueError("Give at least one table")
+
+        # an empty table may have no CRS, and has nothing to add
+        tables = [table for table in tables if len(table)] or list(tables[:1])
+        if len({table.has_crs for table in tables}) > 1:
+            raise ValueError("Images with and without a CRS can't be in the same table")
+
+        crs = tables[0].df.crs
+        parts = []
+        n_ids = 0
+        for table in tables:
+            part = table.df.to_crs(crs) if table.has_crs else table.df.copy()
+            new_ids = part.groupby(cls.id_column, sort=False).ngroup()
+            part[cls.id_column] = n_ids + new_ids
+            n_ids += new_ids.nunique()
+            parts.append(part)
+        return cls(pd.concat(parts, ignore_index=True))
+
     def select(
         self,
         rows: Sequence[int],

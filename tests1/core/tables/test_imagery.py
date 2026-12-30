@@ -402,6 +402,59 @@ def test_select_an_image_that_isn_t_there():
 
 
 # =============================================================================
+# Several tables in one
+# =============================================================================
+
+
+def test_concat_gives_new_ids():
+    # The first table has two tiles, with the ids 3 and 1. The second has one tile with two dates.
+    first = _tiles().select([3, 1])
+    second = _tiles().select([0, 2], columns={Col.TILE_ID: 1, Col.TIMESTAMP: [2024, 2025]})
+    tiles = Tiles.concat([first, second])
+    assert type(tiles) is Tiles
+    assert list(tiles.df[Col.TILE_ID]) == [0, 1, 2, 2]
+    georefs = _tiles().df[Col.GEOREF]
+    assert list(tiles.df[Col.GEOREF]) == [georefs[3], georefs[1], georefs[0], georefs[2]]
+    # The tables given are left as they were.
+    assert list(first.df[Col.TILE_ID]) == [3, 1] and list(second.df[Col.TILE_ID]) == [1, 1]
+
+
+def test_concat_crops():
+    crops = Crops.build(georef=[RASTER, RASTER])
+    assert list(Crops.concat([crops, crops]).df[Col.CROP_ID]) == [0, 1, 2, 3]
+
+
+def test_concat_moves_the_geometries_to_the_first_crs():
+    tiles = _tiles()
+    other = {**RASTER, "crs": "EPSG:32619", "transform": [0.1, 0, 200000, 0, -0.1, 5040000]}
+    both = Tiles.concat([tiles, Tiles.build(georef=[other])])
+    assert both.df.crs == tiles.df.crs
+    expected = gpd.GeoSeries([get_footprint(other)], crs="EPSG:32619").to_crs(tiles.df.crs)[0]
+    assert both.df.geometry[4].equals_exact(expected, tolerance=1e-6)
+    assert both.df[Col.GEOREF][4] == other  # an image stays in its own CRS
+
+
+def test_concat_with_columns_that_one_table_does_not_have():
+    with_aoi = _tiles().select([0], columns={Col.AOI: "train"})
+    tiles = Tiles.concat([_tiles(), with_aoi])
+    assert tiles.df[Col.AOI].isna().tolist() == [True] * 4 + [False]
+
+
+def test_concat_with_empty_tables():
+    empty = Tiles.build(georef=[])
+    assert len(Tiles.concat([empty, _tiles(), empty])) == 4
+    assert len(Tiles.concat([empty, empty])) == 0
+    with pytest.raises(ValueError, match="at least one table"):
+        Tiles.concat([])
+
+
+def test_concat_refuses_images_with_and_without_a_crs():
+    without_crs = Tiles.build(georef=[{**RASTER, "crs": None}])
+    with pytest.raises(ValueError, match="with and without a CRS"):
+        Tiles.concat([_tiles(), without_crs])
+
+
+# =============================================================================
 # Sources are one place
 # =============================================================================
 

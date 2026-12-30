@@ -36,47 +36,48 @@ def _get_first_pixel(georef: Georef, raster: Georef) -> tuple[int, int]:
     raster_pixels_per_tile_pixel = footprint.area / (georef["width"] * georef["height"])
     if not 0.9 < raster_pixels_per_tile_pixel < 1.1:
         raise ValueError(
-            "The tiles' pixels aren't of the resolution given: pass the ground_resolution or "
-            "scale_factor the tiles were cut at"
+            f"A tile's pixels don't have the size its {Col.GROUND_RESOLUTION} or "
+            f"{Col.SCALE_FACTOR} says, or the size of its source's if it has neither"
         )
 
     col, row = footprint.exterior.coords[0]  # a footprint starts at its top-left corner
     return round(col), round(row)
 
 
-def _get_file_names(
-    tiles: gpd.GeoDataFrame,
-    ground_resolution: float | None,
-    scale_factor: float | None,
-) -> list[str]:
+def _get_resolution(tile: pd.Series) -> dict[str, float | None]:
+    """Return the ``ground_resolution`` and the ``scale_factor`` that ``tile`` was cut at, as the
+    arguments of the functions that take them. They are None if they weren't given."""
+    resolution = {}
+    for column in (Col.GROUND_RESOLUTION, Col.SCALE_FACTOR):
+        value = tile.get(column)
+        resolution[column] = None if pd.isna(value) else value
+    return resolution
+
+
+def _get_file_names(tiles: gpd.GeoDataFrame) -> list[str]:
     """Return the file name of each of ``tiles`` (see ``NameConvention.get_tile_name``). Raises a
     ValueError if two of them have the same."""
-    # get the georef of each source file, at the tiles' resolution
-    rasters = {}
-    for source_path in tiles[Col.SOURCE_PATH].unique():
-        with open_raster(source_path) as src:
-            rasters[source_path] = get_resampled_georef(
-                src,
-                ground_resolution=ground_resolution,
-                scale_factor=scale_factor,
-            )
-
+    rasters = {}  # the georef of each source file, at each resolution its tiles were cut at
     names = []
     for _, tile in tiles.iterrows():
         source_path = tile[Col.SOURCE_PATH]
+        resolution = _get_resolution(tile)
+        key = (source_path, *resolution.values())
+        if key not in rasters:
+            with open_raster(source_path) as src:
+                rasters[key] = get_resampled_georef(src, **resolution)
+
         georef = tile[Col.GEOREF]
-        col, row = _get_first_pixel(georef, rasters[source_path])
-        product_name = NameConvention.get_product_name(source_path)
+        col, row = _get_first_pixel(georef, rasters[key])
         name = NameConvention.get_tile_name(
-            product_name,
+            NameConvention.get_product_name(source_path),
             col=col,
             row=row,
             width=georef["width"],
             height=georef["height"],
             tile_id=tile[Col.TILE_ID],
             aoi=tile.get(Col.AOI),
-            ground_resolution=ground_resolution,
-            scale_factor=scale_factor,
+            **resolution,
         )
         names.append(name)
 
@@ -155,8 +156,6 @@ def write_tiles(
     tiles: Tiles,
     folder: PathLike,
     *,
-    ground_resolution: float | None = None,
-    scale_factor: float | None = None,
     as_uint8: bool = False,
     n_workers: int = 8,
 ) -> Tiles:
@@ -164,27 +163,26 @@ def write_tiles(
     written, each with its file as its ``path``. They keep their ids and their other columns.
 
     There is one file per row, so a tile on several sources has several. A file holds every band
-    of its source, and its pixels outside the tile's AOI are black.
+    of its source, and its pixels outside the tile's AOI are black. Its name has the resolution the
+    tile was cut at (see ``NameConvention.get_tile_name``).
 
     A row is skipped if its ``skip_conditions`` say so (see ``grid_tiles``). It gets no file and is
     left out of the tiles returned, even if the tile's rows on other sources are kept. The tiles
     returned have no ``skip_conditions`` left, as they have been checked.
 
-    - ``ground_resolution``, ``scale_factor``: those given to ``grid_tiles``. They are written in
-      the file names (see ``NameConvention.get_tile_name``).
     - ``as_uint8``: convert the pixels to uint8 (see ``to_uint8``).
     - ``n_workers``: how many files are written at the same time. The sources are read by an
       ``ImageLoader``, which has its own threads.
 
-    Raises a ValueError if a tile has no ``source_path``, if the tiles weren't cut at the
-    resolution given, or if two rows would have the same file name."""
+    Raises a ValueError if a tile has no ``source_path``, if its pixels don't have the size its
+    ``ground_resolution`` or ``scale_factor`` says, or if two rows would have the same file name."""
     if tiles.df[Col.SOURCE_PATH].isna().any():
         raise ValueError("Only tiles cut from a source can be written: some have no source_path")
 
     # choose each row's file
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    names = _get_file_names(tiles.df, ground_resolution, scale_factor)
+    names = _get_file_names(tiles.df)
     paths = [str(folder / name) for name in names]
     tiles = tiles.select(range(len(tiles)), columns={Col.PATH: paths})
 

@@ -17,6 +17,7 @@ from canopyrs1.core.loading import blocks, loader
 from canopyrs1.core.tables.imagery import Sources, Tiles
 from canopyrs1.core.tiling import write_tiles as write_tiles_module
 from canopyrs1.core.tiling.grid import grid_tiles
+from canopyrs1.core.tiling.levels import TileLevel, grid_levels
 from canopyrs1.core.tiling.write_tiles import write_tiles
 
 # rgb_raster: 256 x 256 pixels of 1 m, covering x and y from 0 to 256 in UTM 18N. Cut in tiles of
@@ -97,14 +98,41 @@ def test_the_tiles_returned_keep_their_columns(rgb_raster, tmp_path):
 
 def test_a_ground_resolution(rgb_raster, tmp_path):
     tiles = _tiles(rgb_raster, tile_size=64, ground_resolution=2.0)
-    written = write_tiles(tiles, tmp_path / "tiles", ground_resolution=2.0)
+    written = write_tiles(tiles, tmp_path / "tiles")
     assert written.df[Col.PATH][1].endswith("rgb_tile_noaoi_gr2p0_64_0_64_64_1.tif")
     assert _read(written.df[Col.PATH][1]).shape == (3, 64, 64)
 
 
+def test_a_scale_factor(rgb_raster, tmp_path):
+    written = write_tiles(_tiles(rgb_raster, tile_size=64, scale_factor=0.5), tmp_path / "tiles")
+    assert written.df[Col.PATH][1].endswith("rgb_tile_noaoi_sf0p5_64_0_64_64_1.tif")
+
+
+def test_a_ground_resolution_per_source(rgb_raster, tmp_path):
+    later = _write_raster(tmp_path / "later.tif", _read(rgb_raster))
+    sources = Sources.from_paths([rgb_raster, later], timestamp=[2024, 2025])
+    tiles = grid_tiles(sources, tile_size=128, ground_resolution=[1.0, 2.0])
+    written = write_tiles(tiles, tmp_path / "tiles")
+    assert written.df[Col.PATH][2].endswith("rgb_tile_noaoi_gr1p0_128_0_128_128_1.tif")
+    assert written.df[Col.PATH][3].endswith("later_tile_noaoi_gr2p0_64_0_64_64_1.tif")
+
+
+def test_tiles_of_several_levels(rgb_raster, tmp_path):
+    levels = [TileLevel(tile_size=128), TileLevel(tile_size=64, ground_resolution=2.0)]
+    tiles = grid_levels(Sources.from_paths(rgb_raster), levels)
+    written = write_tiles(tiles, tmp_path / "tiles")
+    assert list(written.df[Col.TILE_ID]) == list(range(8))
+    assert written.df[Col.PATH][1].endswith("rgb_tile_noaoi_sf1p0_128_0_128_128_1.tif")
+    assert written.df[Col.PATH][5].endswith("rgb_tile_noaoi_gr2p0_64_0_64_64_5.tif")
+    # Both show the same ground.
+    fine, coarse = _read(written.df[Col.PATH][1]), _read(written.df[Col.PATH][5])
+    assert fine.shape == (3, 128, 128) and coarse.shape == (3, 64, 64)
+    assert abs(fine.mean() - coarse.mean()) < 1
+
+
 def test_a_raster_moved_to_utm(unprojected_raster, tmp_path):
     tiles = _tiles(unprojected_raster, ground_resolution=1.0)
-    written = write_tiles(tiles, tmp_path / "tiles", ground_resolution=1.0)
+    written = write_tiles(tiles, tmp_path / "tiles")
     assert written.df[Col.PATH][0].endswith("unprojected_tile_noaoi_gr1p0_0_0_128_128_0.tif")
     with rasterio.open(written.df[Col.PATH][0]) as src:
         assert src.crs == "EPSG:32618"
@@ -339,7 +367,9 @@ def test_tiles_without_a_source(rgb_raster, tmp_path):
         write_tiles(Tiles.from_paths(rgb_raster), tmp_path / "tiles")
 
 
-def test_another_resolution_than_the_tiles(rgb_raster, tmp_path):
+@pytest.mark.parametrize("wrong_resolution", [None, 1.0, 3.0])
+def test_tiles_with_the_wrong_resolution(rgb_raster, tmp_path, wrong_resolution):
     tiles = _tiles(rgb_raster, ground_resolution=2.0)
-    with pytest.raises(ValueError, match="aren't of the resolution given"):
+    tiles = tiles.select(range(len(tiles)), columns={Col.GROUND_RESOLUTION: wrong_resolution})
+    with pytest.raises(ValueError, match="A tile's pixels don't have the size"):
         write_tiles(tiles, tmp_path / "tiles")

@@ -15,6 +15,7 @@ from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 from affine import Affine
 from shapely.geometry.base import BaseGeometry
 
@@ -248,12 +249,13 @@ def _tiles_of_windows(
     sources: Sources,
     grids: list[Georef],
     footprints: gpd.GeoSeries,
-    conditions_per_source: list[dict | None],
+    settings: pd.DataFrame,
 ) -> Tiles:
     """Return the tiles of the tile windows, window after window. A tile has a row per source
     covering its window, cut along the source's pixel grid in ``grids``. Each row has the window's
     number as its ``tile_id``, its source's file as its ``source_path``, and its source's id,
-    modality, timestamp, bands and skip conditions."""
+    modality, timestamp and bands. It also has the columns of ``settings``, which has a row per
+    source."""
     # find the sources each tile window covers, window after window
     areas = [get_footprint(window) for window in tile_windows]
     window_rows, source_rows = get_overlaps(areas, footprints)
@@ -263,10 +265,9 @@ def _tiles_of_windows(
     for window_row, source_row in zip(window_rows, source_rows):
         georefs.append(get_window_on_grid(tile_windows[window_row], grids[source_row]))
 
-    # build a tile row for each, with its source's file, id, modality, timestamp, bands and
-    # skip conditions
+    # build a tile row for each, with what it takes from its source
     per_tile = sources.df.iloc[source_rows]
-    skip_conditions = [conditions_per_source[source_row] for source_row in source_rows]
+    settings_per_tile = settings.iloc[source_rows]
     return Tiles.build(
         georef=georefs,
         source_path=per_tile[Col.PATH].to_list(),
@@ -276,7 +277,7 @@ def _tiles_of_windows(
             Col.BANDS: per_tile[Col.BANDS].to_list(),
             Col.SOURCE_ID: per_tile[Col.SOURCE_ID].to_list(),
             Col.TILE_ID: window_rows,
-            Col.SKIP_CONDITIONS: skip_conditions,
+            **{column: settings_per_tile[column].to_list() for column in settings_per_tile},
         },
     )
 
@@ -321,6 +322,8 @@ def grid_tiles(
       source (None for a source whose tiles are never skipped). They are only stored on the
       tiles here: ``write_tiles`` and the models apply them.
 
+    Each row keeps the ``ground_resolution`` or ``scale_factor`` it was cut at, if one was given.
+
     Warns if a single ``ground_resolution`` makes some sources coarser and others finer.
 
     Raises a ValueError if:
@@ -357,11 +360,15 @@ def grid_tiles(
     area = source_footprints.union_all() if cover_all_sources else source_footprints[main_source]
     tile_windows = _tile_windows(grids[main_source], area, tile_size, step)
 
-    # a row per tile window and source covering it
-    return _tiles_of_windows(
-        tile_windows,
-        sources,
-        grids,
-        source_footprints,
-        conditions_per_source,
+    # the settings that the tiles of each source keep
+    settings = pd.DataFrame(
+        {
+            Col.SKIP_CONDITIONS: conditions_per_source,
+            Col.GROUND_RESOLUTION: ground_resolution,
+            Col.SCALE_FACTOR: scale_factor,
+        }
     )
+    settings = settings.astype({Col.GROUND_RESOLUTION: float, Col.SCALE_FACTOR: float})
+
+    # a row per tile window and source covering it
+    return _tiles_of_windows(tile_windows, sources, grids, source_footprints, settings)

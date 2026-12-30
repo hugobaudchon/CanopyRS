@@ -26,6 +26,8 @@ class Col:
     SOURCE_PATH = "source_path"  # the raster the image was cut from, if any
     GEOREF = "georef"  # the image's georef (see core/geometry/georef.py)
     BANDS = "bands"  # the band numbers to read, starting at 1 (see RGB_BANDS)
+    GROUND_RESOLUTION = "ground_resolution"  # the one a tile was cut at, if one was asked for
+    SCALE_FACTOR = "scale_factor"  # the same, for a scale factor
     SKIP_CONDITIONS = "skip_conditions"  # when to skip an image, once read (see should_skip)
     AOI = "aoi"  # the name of the AOI an image is in, cut to (see core/aoi/assign.py)
 

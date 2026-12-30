@@ -53,7 +53,7 @@ def test_same_files_as_geodataset(resolution, real_raster, tmp_path):
     # canopyrs1
     tiles = grid_tiles(sources, **grid)
     tiles = assign_to_aois(tiles, load_aois({"train": aoi}, tiles.df.crs))
-    write_tiles(tiles, tmp_path / "canopyrs1", **resolution)
+    write_tiles(tiles, tmp_path / "canopyrs1")
     new = _by_name(tmp_path / "canopyrs1")
 
     assert len(old) > 1
