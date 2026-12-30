@@ -10,12 +10,12 @@ import rasterio
 
 from canopyrs1.core.constants import Col
 from canopyrs1.core.geometry.georef import Georef, crs_to_pixel, get_footprints
+from canopyrs1.core.loading.read_image import read_image
 from canopyrs1.core.naming import NameConvention
 from canopyrs1.core.raster.conversion import to_uint8
 from canopyrs1.core.raster.resampling import get_resampled_georef
 from canopyrs1.core.raster.write import write_raster
 from canopyrs1.core.tables.imagery import Tiles
-from canopyrs1.core.tiling.read_image import read_image
 from canopyrs1.core.types import CRSLike, PathLike
 
 

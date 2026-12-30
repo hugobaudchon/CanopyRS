@@ -7,9 +7,9 @@ from shapely.geometry import box
 from canopyrs1.core.aoi.assign import assign_to_aois
 from canopyrs1.core.aoi.load import load_aois
 from canopyrs1.core.constants import Col
+from canopyrs1.core.loading.read_image import read_image
 from canopyrs1.core.tables.imagery import Sources, Tiles
 from canopyrs1.core.tiling.grid import grid_tiles
-from canopyrs1.core.tiling.read_image import read_image
 
 # The rasters are 256 x 256 pixels of 1 m, covering x and y from 0 to 256. Cut in tiles of 128
 # pixels, they give tiles 0 and 1 on the first row. The left half of rgba_raster is transparent.
