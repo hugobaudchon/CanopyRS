@@ -1,6 +1,9 @@
 """Non-maximum suppression (NMS): where objects overlap too much, only the one with the best score
-is kept.
+is kept. ``nms_iou`` leaves smaller overlaps as they are, and ``nms_ioa_disambiguate`` cuts them out
+of the worse object.
 
+- The best object is the one with the highest ``aggregator_score``, or the smallest ``object_id``
+  if several have the same.
 - Two objects that overlap are a pair: the one with the better score is the winner, the other the
   loser.
 - The result is that of going through the objects one by one, from the best score to the worst.
@@ -9,11 +12,14 @@ is kept.
 
 from collections.abc import Callable
 
+import geopandas as gpd
 import numpy as np
 import pandas as pd
 import shapely
+from shapely.geometry import Polygon
 
-from canopyrs1.core.constants import Col
+from canopyrs1.core.constants import Col, GeomKind
+from canopyrs1.core.geometry.shapes import get_largest_part, infer_geom_kind
 from canopyrs1.core.tables.objects import Objects
 
 _WINNER = "winner"
@@ -21,6 +27,17 @@ _LOSER = "loser"
 
 # How many objects are searched for overlaps at the same time, to limit the memory used.
 _CHUNK_SIZE = 100_000
+
+
+def _rank_objects(objects: Objects) -> gpd.GeoDataFrame:
+    """Return the rows of ``objects`` from the best to the worst, without those that have no area.
+    Their index is their row number in ``objects``."""
+    ranking = objects.df.reset_index(drop=True).sort_values(
+        [Col.AGGREGATOR_SCORE, Col.OBJECT_ID],
+        ascending=[False, True],
+    )
+    has_area = shapely.area(ranking.geometry.to_numpy()) > 0
+    return ranking[has_area]
 
 
 def _find_overlaps(geometries: np.ndarray) -> pd.DataFrame:
@@ -83,20 +100,12 @@ def nms_iou(objects: Objects, threshold: float) -> Objects:
     whose IoU with it (the area they share, over the area they cover together) is above
     ``threshold``. An object that was removed doesn't remove others.
 
-    The best object is the one with the highest ``aggregator_score``, or the smallest
-    ``object_id`` if several have the same. The objects left keep their order and geometry.
-    Objects without an area, such as points, are removed. The geometries must be valid.
-
-    Raises a ValueError if ``threshold`` isn't from 0 to 1."""
+    The objects left keep their order and geometry. Objects without an area, such as points, are
+    removed. The geometries must be valid. Raises a ValueError if ``threshold`` isn't from 0 to
+    1."""
     if not 0 <= threshold <= 1:
         raise ValueError(f"The threshold must be from 0 to 1: got {threshold}")
-
-    # sort the objects from the best to the worst, without those that have no area
-    ranking = objects.df.reset_index(drop=True).sort_values(
-        [Col.AGGREGATOR_SCORE, Col.OBJECT_ID],
-        ascending=[False, True],
-    )
-    ranking = ranking[shapely.area(ranking.geometry.to_numpy()) > 0]
+    ranking = _rank_objects(objects)
     if ranking.empty:
         return objects.select([])
     geometries = ranking.geometry.to_numpy()
@@ -108,7 +117,89 @@ def nms_iou(objects: Objects, threshold: float) -> Objects:
         return shared / covered > threshold
 
     # remove the losers with a high IoU, and return the other objects in the order they had
-    pairs = _find_overlaps(geometries)
-    is_removed = _settle_pairs(pairs, len(ranking), has_high_iou)
+    is_removed = _settle_pairs(_find_overlaps(geometries), len(ranking), has_high_iou)
     kept_rows = ranking.index[~is_removed]
     return objects.select(sorted(kept_rows))
+
+
+def _cut_out(
+    losers: np.ndarray,
+    winners: np.ndarray,
+    min_part_ratio: float,
+) -> np.ndarray:
+    """Return each of the polygons ``losers`` without the area it shares with the polygon of
+    ``winners`` at the same position. If this splits it, only its largest part is returned. The
+    result is an empty Polygon if nothing is left, or if the largest part isn't more than
+    ``min_part_ratio`` of what is left."""
+    remains = shapely.difference(losers, winners)
+    largest_parts = np.array([get_largest_part(shape) for shape in remains], dtype=object)
+
+    part_areas = shapely.area(largest_parts)
+    is_split = shapely.get_num_geometries(remains) > 1
+    is_too_small = part_areas <= min_part_ratio * shapely.area(remains)
+    is_lost = (part_areas == 0) | (is_split & is_too_small)
+    largest_parts[is_lost] = Polygon()
+    return largest_parts
+
+
+def nms_ioa_disambiguate(
+    objects: Objects,
+    threshold: float,
+    min_part_ratio: float = 0.5,
+) -> Objects:
+    """Return the objects left, without any overlap between them. An object that overlaps a better
+    one is removed if the area they share is above ``threshold``, as a share of its own area (the
+    IoA). Otherwise that area is cut out of it.
+
+    If a cut splits an object, only its largest part is kept, or nothing if that part isn't more
+    than ``min_part_ratio`` of what the cut left. A box that is no longer a rectangle becomes a
+    mask.
+
+    The objects left keep their order. Objects without an area, such as points, are removed. The
+    geometries must be valid. Raises a ValueError if ``threshold`` or ``min_part_ratio`` isn't from
+    0 to 1."""
+    if not 0 <= threshold <= 1 or not 0 <= min_part_ratio <= 1:
+        raise ValueError(
+            f"The threshold and min_part_ratio must be from 0 to 1: got {threshold} and "
+            f"{min_part_ratio}"
+        )
+    ranking = _rank_objects(objects)
+    if ranking.empty:
+        return objects.select([])
+    first_areas = shapely.area(ranking.geometry.to_numpy())
+    geometries = ranking.geometry.to_numpy().copy()  # the cuts are made in this array
+
+    def has_high_ioa_or_is_cut_away(winners: np.ndarray, losers: np.ndarray) -> np.ndarray:
+        shared = shapely.area(shapely.intersection(geometries[winners], geometries[losers]))
+        is_loser_removed = shared / shapely.area(geometries[losers]) > threshold
+
+        # cut the other losers, and remove those with nothing left
+        to_cut = ~is_loser_removed & (shared > 0)
+        cut_losers = losers[to_cut]
+        pieces = _cut_out(geometries[cut_losers], geometries[winners[to_cut]], min_part_ratio)
+        geometries[cut_losers] = pieces
+        is_loser_removed[to_cut] = shapely.is_empty(pieces)
+        return is_loser_removed
+
+    pairs = _find_overlaps(geometries)
+    is_removed = _settle_pairs(pairs, len(ranking), has_high_ioa_or_is_cut_away)
+
+    # find the kind of the boxes that were cut, as they may no longer be rectangles
+    kinds = ranking[Col.GEOM_KIND].to_numpy().copy()
+    is_cut = shapely.area(geometries) < (1 - 1e-9) * first_areas  # past rounding errors
+    cut_boxes = (kinds == GeomKind.BOX) & is_cut & ~is_removed
+    kinds[cut_boxes] = infer_geom_kind(geometries[cut_boxes])
+
+    # return the objects left in the order they had, with their new geometry and kind
+    settled = pd.DataFrame(
+        {Col.GEOMETRY: geometries, Col.GEOM_KIND: kinds},
+        index=ranking.index,
+    )
+    kept = settled[~is_removed].sort_index()
+    return objects.select(
+        kept.index,
+        columns={
+            Col.GEOMETRY: kept[Col.GEOMETRY].to_list(),
+            Col.GEOM_KIND: kept[Col.GEOM_KIND].to_list(),
+        },
+    )

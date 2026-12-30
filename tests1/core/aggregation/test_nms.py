@@ -4,7 +4,7 @@ import shapely
 from shapely.geometry import Point, box
 
 from canopyrs1.core.aggregation import nms
-from canopyrs1.core.aggregation.nms import nms_iou
+from canopyrs1.core.aggregation.nms import nms_iou, nms_ioa_disambiguate
 from canopyrs1.core.constants import Col, GeomKind
 from canopyrs1.core.tables.objects import Objects
 
@@ -83,6 +83,85 @@ def test_a_threshold_out_of_range_is_refused(threshold):
 
 
 # =============================================================================
+# IoA, with the smaller overlaps cut out
+# =============================================================================
+
+
+def test_a_small_overlap_is_cut_out_of_the_worse_object():
+    # They share 40 of the 100 of the second.
+    objects = _objects([_strip(0), _strip(6)], scores=[0.9, 0.8])
+    left = nms_ioa_disambiguate(objects, threshold=0.5)
+    assert list(left.df[Col.OBJECT_ID]) == [0, 1]
+    assert left.df.geometry[0].equals(_strip(0))
+    assert left.df.geometry[1].equals(box(10, 0, 16, 10))
+    assert left.df.crs == objects.df.crs
+
+
+def test_a_large_overlap_removes_the_worse_object():
+    objects = _objects([_strip(0), _strip(6)], scores=[0.9, 0.8])
+    assert list(nms_ioa_disambiguate(objects, threshold=0.3).df[Col.OBJECT_ID]) == [0]
+
+
+def test_the_overlap_is_a_share_of_the_worse_object_only():
+    small, large = box(4, 4, 6, 6), _strip(0)
+    # The small one is wholly inside the large one, which is better.
+    objects = _objects([small, large], scores=[0.8, 0.9])
+    assert list(nms_ioa_disambiguate(objects, threshold=0.5).df[Col.OBJECT_ID]) == [1]
+    # It is better: it only covers 4% of the large one, which gets a hole.
+    objects = _objects([small, large], scores=[0.9, 0.8])
+    left = nms_ioa_disambiguate(objects, threshold=0.5)
+    assert left.df.geometry[1].area == pytest.approx(96)
+
+
+def test_an_object_cut_before_is_compared_as_it_is_now():
+    # The first cuts the second to x from 10 to 16, and the third to x from 10 to 18. The third then
+    # shares 60 of its 80 with the second. Uncut, it would share 80 of its 100.
+    objects = _objects([_strip(0), _strip(6), _strip(8)], scores=[0.9, 0.8, 0.7])
+    assert list(nms_ioa_disambiguate(objects, threshold=0.74).df[Col.OBJECT_ID]) == [0, 1]
+    left = nms_ioa_disambiguate(objects, threshold=0.76)
+    assert list(left.df[Col.OBJECT_ID]) == [0, 1, 2]
+    assert left.df.geometry[2].equals(box(16, 0, 18, 10))
+
+
+def test_only_the_largest_part_of_a_split_object_is_kept():
+    # The middle is cut out, leaving 100 on the left and 180 on the right: 64% of what is left.
+    objects = _objects([box(10, -5, 12, 15), box(0, 0, 30, 10)], scores=[0.9, 0.8])
+    left = nms_ioa_disambiguate(objects, threshold=0.5, min_part_ratio=0.6)
+    assert left.df.geometry[1].equals(box(12, 0, 30, 10))
+    left = nms_ioa_disambiguate(objects, threshold=0.5, min_part_ratio=0.7)
+    assert list(left.df[Col.OBJECT_ID]) == [0]
+
+
+def test_a_box_that_is_no_longer_a_rectangle_becomes_a_mask():
+    # The second loses its left side, and the third a corner.
+    objects = Objects.build(
+        geometry=[_strip(0), _strip(6), box(-5, 5, 5, 15)],
+        geom_kind=GeomKind.BOX,
+        crs="EPSG:32618",
+        columns={Col.AGGREGATOR_SCORE: [0.9, 0.8, 0.7]},
+    )
+    left = nms_ioa_disambiguate(objects, threshold=0.5)
+    assert list(left.df[Col.GEOM_KIND]) == [GeomKind.BOX, GeomKind.BOX, GeomKind.MASK]
+
+
+def test_the_objects_given_are_left_as_they_were():
+    objects = _objects([_strip(0), _strip(6)], scores=[0.9, 0.8])
+    nms_ioa_disambiguate(objects, threshold=0.5)
+    assert list(objects.df.geometry) == [_strip(0), _strip(6)]
+
+
+def test_no_objects_with_ioa():
+    assert len(nms_ioa_disambiguate(_objects([], scores=[]), threshold=0.5)) == 0
+    assert len(nms_ioa_disambiguate(_objects([Point(5, 5)], scores=[0.9]), threshold=0.5)) == 0
+
+
+@pytest.mark.parametrize("options", [dict(threshold=1.1), dict(threshold=0.5, min_part_ratio=-1)])
+def test_options_out_of_range_are_refused(options):
+    with pytest.raises(ValueError, match="threshold and min_part_ratio must be from 0 to 1"):
+        nms_ioa_disambiguate(_objects([_strip(0)], scores=[0.9]), **options)
+
+
+# =============================================================================
 # Many objects, compared with a plain NMS
 # =============================================================================
 
@@ -120,6 +199,42 @@ def test_same_result_as_a_plain_nms(threshold):
     kept = _kept(objects, threshold)
     assert 0 < len(kept) < len(objects)
     assert kept == _plain_nms(objects, threshold)
+
+
+def _cut_by_better_ones(geometry, better_ones, threshold, min_part_ratio):
+    """Return what is left of ``geometry`` after meeting ``better_ones`` one at a time, or None if
+    it is removed."""
+    for better in better_ones:
+        shared = geometry.intersection(better).area
+        if shared / geometry.area > threshold:
+            return None
+        if shared > 0:
+            remains = geometry.difference(better)
+            parts = list(getattr(remains, "geoms", [remains]))
+            geometry = max(parts, key=lambda part: part.area)
+            if len(parts) > 1 and geometry.area <= min_part_ratio * remains.area:
+                return None
+            if geometry.area == 0:
+                return None
+    return geometry
+
+
+@pytest.mark.parametrize("threshold, min_part_ratio", [(0.3, 0.5), (0.5, 0.9), (0.8, 0.5)])
+def test_same_result_as_a_plain_nms_with_ioa(threshold, min_part_ratio):
+    objects = _random_objects()
+    left = nms_ioa_disambiguate(objects, threshold, min_part_ratio)
+
+    ranking = objects.df.sort_values(Col.AGGREGATOR_SCORE, ascending=False, kind="stable")
+    expected = {}
+    for object_id, geometry in zip(ranking[Col.OBJECT_ID], ranking.geometry):
+        geometry = _cut_by_better_ones(geometry, expected.values(), threshold, min_part_ratio)
+        if geometry is not None:
+            expected[object_id] = geometry
+
+    assert 0 < len(left) < len(objects)
+    assert list(left.df[Col.OBJECT_ID]) == sorted(expected)
+    for object_id, geometry in zip(left.df[Col.OBJECT_ID], left.df.geometry):
+        assert geometry.symmetric_difference(expected[object_id]).area < 1e-6
 
 
 def test_searching_in_small_chunks_changes_nothing(monkeypatch):
