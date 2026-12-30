@@ -4,13 +4,15 @@ of the worse object.
 
 - The best object is the one with the highest ``aggregator_score``, or the smallest ``object_id``
   if several have the same.
-- Two objects that overlap are a pair: the one with the better score is the winner, the other the
-  loser.
+- Two objects that may overlap are a pair: the one with the better score is the winner, the other
+  the loser.
 - The result is that of going through the objects one by one, from the best score to the worst.
   Many pairs are settled at once instead, which is much faster.
 """
 
+import os
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 
 import geopandas as gpd
 import numpy as np
@@ -40,15 +42,16 @@ def _rank_objects(objects: Objects) -> gpd.GeoDataFrame:
     return ranking[has_area]
 
 
-def _find_overlaps(geometries: np.ndarray) -> pd.DataFrame:
-    """Return the pairs of ``geometries`` that overlap or touch. ``geometries`` must be sorted from
-    the best score to the worst. A pair is the row numbers of its winner and its loser. The pairs
-    are sorted by loser, and those of a loser from its best winner to its worst."""
+def _find_pairs(geometries: np.ndarray) -> pd.DataFrame:
+    """Return the pairs of ``geometries`` whose bounding boxes meet: the shapes themselves may not
+    overlap, which is slower to check. ``geometries`` must be sorted from the best score to the
+    worst. A pair is the row numbers of its winner and its loser. The pairs are sorted by loser, and
+    those of a loser from its best winner to its worst."""
     tree = shapely.STRtree(geometries)
     all_pairs = []
     for start in range(0, len(geometries), _CHUNK_SIZE):
         chunk = geometries[start : start + _CHUNK_SIZE]
-        losers, winners = tree.query(chunk, predicate="intersects")
+        losers, winners = tree.query(chunk)
         losers = losers + start
 
         # keep each pair once, seen from its loser
@@ -66,7 +69,7 @@ def _settle_pairs(
     n_objects: int,
     is_loser_removed: Callable[[np.ndarray, np.ndarray], np.ndarray],
 ) -> np.ndarray:
-    """Settle the ``pairs`` of ``_find_overlaps``, and return whether each of the ``n_objects``
+    """Settle the ``pairs`` of ``_find_pairs``, and return whether each of the ``n_objects``
     objects is removed. ``is_loser_removed`` is the rule: given the winners and the losers of some
     pairs, it says which losers are removed.
 
@@ -95,6 +98,35 @@ def _settle_pairs(
     return is_removed
 
 
+def _count_cores() -> int:
+    """Return how many cores this process may use: on a cluster, those given to the job."""
+    if hasattr(os, "sched_getaffinity"):  # only on Linux
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
+
+
+def _run_in_threads(
+    operation: Callable[[np.ndarray, np.ndarray], np.ndarray],
+    left: np.ndarray,
+    right: np.ndarray,
+) -> np.ndarray:
+    """Return ``operation(left, right)``, a shapely function applied to each polygon of ``left`` and
+    the one of ``right`` at the same position. These are the slowest steps, so they use every core:
+    shapely can run in several threads at once."""
+    n_threads = _count_cores()
+    left_parts = np.array_split(left, n_threads)
+    right_parts = np.array_split(right, n_threads)
+    with ThreadPoolExecutor(n_threads) as executor:
+        results = list(executor.map(operation, left_parts, right_parts))
+    return np.concatenate(results)
+
+
+def _get_shared_areas(winners: np.ndarray, losers: np.ndarray) -> np.ndarray:
+    """Return the area each polygon of ``winners`` shares with the one of ``losers`` at the same
+    position."""
+    return shapely.area(_run_in_threads(shapely.intersection, winners, losers))
+
+
 def nms_iou(objects: Objects, threshold: float) -> Objects:
     """Return the objects left once those that overlap a better one too much are removed: those
     whose IoU with it (the area they share, over the area they cover together) is above
@@ -112,12 +144,12 @@ def nms_iou(objects: Objects, threshold: float) -> Objects:
     areas = shapely.area(geometries)
 
     def has_high_iou(winners: np.ndarray, losers: np.ndarray) -> np.ndarray:
-        shared = shapely.area(shapely.intersection(geometries[winners], geometries[losers]))
+        shared = _get_shared_areas(geometries[winners], geometries[losers])
         covered = areas[winners] + areas[losers] - shared
         return shared / covered > threshold
 
     # remove the losers with a high IoU, and return the other objects in the order they had
-    is_removed = _settle_pairs(_find_overlaps(geometries), len(ranking), has_high_iou)
+    is_removed = _settle_pairs(_find_pairs(geometries), len(ranking), has_high_iou)
     kept_rows = ranking.index[~is_removed]
     return objects.select(sorted(kept_rows))
 
@@ -131,7 +163,7 @@ def _cut_out(
     ``winners`` at the same position. If this splits it, only its largest part is returned. The
     result is an empty Polygon if nothing is left, or if the largest part isn't more than
     ``min_part_ratio`` of what is left."""
-    remains = shapely.difference(losers, winners)
+    remains = _run_in_threads(shapely.difference, losers, winners)
     largest_parts = np.array([get_largest_part(shape) for shape in remains], dtype=object)
 
     part_areas = shapely.area(largest_parts)
@@ -170,7 +202,7 @@ def nms_ioa_disambiguate(
     geometries = ranking.geometry.to_numpy().copy()  # the cuts are made in this array
 
     def has_high_ioa_or_is_cut_away(winners: np.ndarray, losers: np.ndarray) -> np.ndarray:
-        shared = shapely.area(shapely.intersection(geometries[winners], geometries[losers]))
+        shared = _get_shared_areas(geometries[winners], geometries[losers])
         is_loser_removed = shared / shapely.area(geometries[losers]) > threshold
 
         # cut the other losers, and remove those with nothing left
@@ -181,7 +213,7 @@ def nms_ioa_disambiguate(
         is_loser_removed[to_cut] = shapely.is_empty(pieces)
         return is_loser_removed
 
-    pairs = _find_overlaps(geometries)
+    pairs = _find_pairs(geometries)
     is_removed = _settle_pairs(pairs, len(ranking), has_high_ioa_or_is_cut_away)
 
     # find the kind of the boxes that were cut, as they may no longer be rectangles
