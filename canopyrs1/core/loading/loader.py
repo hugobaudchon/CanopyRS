@@ -2,7 +2,7 @@
 
 Three kinds of threads work at the same time:
 
-- the reading threads read the blocks (see ``blocks.py``);
+- the reading threads read the blocks (see ``plan_reads.py``);
 - the preprocessing threads put each image together from its blocks and prepare it (see
   ``prepare_image``);
 - the main thread is the one looping over the loader. It tells the others what to do next.
@@ -19,14 +19,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 import numpy as np
 import pandas as pd
 
-from canopyrs1.core.loading.blocks import (
-    MAX_MB,
-    Block,
-    ImageToRead,
-    assemble_image,
-    plan_reads,
-    read_block,
-)
+from canopyrs1.core.loading.plan_reads import MAX_MB, Block, ImageToRead, plan_reads
 from canopyrs1.core.loading.prepare_image import prepare_image
 from canopyrs1.core.tables.imagery import Imagery
 from canopyrs1.core.types import CRSLike
@@ -41,7 +34,7 @@ def _preprocess(
     """Return the pixels of ``image``, once its blocks are read, or None if it is skipped. Runs in a
     preprocessing thread. ``reads`` are the reads of its blocks, finished or not."""
     block_pixels = {block: read.result() for block, read in reads.items()}
-    pixels = assemble_image(image_to_read, block_pixels)
+    pixels = image_to_read.assemble(block_pixels)
     return prepare_image(pixels, image, crs)
 
 
@@ -120,7 +113,7 @@ class ImageLoader:
             # start reading the blocks of this image, and a few of the next ones
             n_needed = 1 + max(position[block] for block in image.blocks)
             for block in blocks[n_started : n_needed + n_blocks_ahead]:
-                reads[block] = reading_threads.submit(read_block, block)
+                reads[block] = reading_threads.submit(block.read)
                 n_started += 1
 
             # start preparing this image: it waits for its blocks

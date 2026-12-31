@@ -10,8 +10,8 @@ from rasterio.warp import calculate_default_transform
 
 from canopyrs1.core.constants import Col
 from canopyrs1.core.geometry.georef import make_georef, read_georef, window_georef
-from canopyrs1.core.loading import blocks
-from canopyrs1.core.loading.blocks import assemble_image, plan_reads, read_block
+from canopyrs1.core.loading import plan_reads as plan_reads_module
+from canopyrs1.core.loading.plan_reads import plan_reads
 from canopyrs1.core.raster.read import read_window
 from canopyrs1.core.tables.imagery import Crops, Sources, Tiles
 from canopyrs1.core.tiling.grid import grid_tiles
@@ -28,15 +28,15 @@ SMALL_SECTIONS = 0.001
 
 @pytest.fixture(autouse=True)
 def small_blocks(monkeypatch):
-    monkeypatch.setattr(blocks, "BLOCK_SIZE", 100)
-    monkeypatch.setattr(blocks, "MIN_BLOCK_HEIGHT", 100)
+    monkeypatch.setattr(plan_reads_module, "BLOCK_SIZE", 100)
+    monkeypatch.setattr(plan_reads_module, "MIN_BLOCK_HEIGHT", 100)
 
 
 @pytest.fixture
 def real_blocks(monkeypatch):
     """Use the real size of the blocks, for the tests on huge rasters."""
-    monkeypatch.setattr(blocks, "BLOCK_SIZE", 2048)
-    monkeypatch.setattr(blocks, "MIN_BLOCK_HEIGHT", 256)
+    monkeypatch.setattr(plan_reads_module, "BLOCK_SIZE", 2048)
+    monkeypatch.setattr(plan_reads_module, "MIN_BLOCK_HEIGHT", 256)
 
 
 # =============================================================================
@@ -177,8 +177,8 @@ def _get_most_pixels_in_memory(plan):
 def _read(images, **options):
     """Read each block once, and return the pixels of each image by its row number."""
     plan = plan_reads(images, **options)
-    block_pixels = {block: read_block(block) for block in _get_blocks(plan)}
-    return {image.row: assemble_image(image, block_pixels) for image in plan}
+    block_pixels = {block: block.read() for block in _get_blocks(plan)}
+    return {image.row: image.assemble(block_pixels) for image in plan}
 
 
 def _read_one_by_one(images):
@@ -236,7 +236,7 @@ def test_windows_of_any_size_anywhere(raster, seed, max_mb, request):
 @pytest.mark.parametrize("strip_height", [1, 7, 64, 256])
 @pytest.mark.parametrize("min_block_height", [10, 100])
 def test_strips_of_any_height(tmp_path, monkeypatch, strip_height, min_block_height, max_mb):
-    monkeypatch.setattr(blocks, "MIN_BLOCK_HEIGHT", min_block_height)
+    monkeypatch.setattr(plan_reads_module, "MIN_BLOCK_HEIGHT", min_block_height)
     raster = _write(
         tmp_path / "strips.tif",
         _random_pixels(),
@@ -382,8 +382,8 @@ def test_the_blocks_of_a_raster_stored_in_blocks(tiled_raster):
 
 
 def test_blocks_are_at_least_as_large_as_those_of_the_file(tiled_raster, monkeypatch):
-    monkeypatch.setattr(blocks, "BLOCK_SIZE", 10)
-    monkeypatch.setattr(blocks, "MIN_BLOCK_HEIGHT", 10)
+    monkeypatch.setattr(plan_reads_module, "BLOCK_SIZE", 10)
+    monkeypatch.setattr(plan_reads_module, "MIN_BLOCK_HEIGHT", 10)
     assert set(_get_shapes(_cut(tiled_raster, tile_overlap=0))) == {(64, 64)}
 
 
@@ -399,7 +399,7 @@ def test_blocks_are_at_least_as_large_as_those_of_the_file(tiled_raster, monkeyp
 def test_blocks_in_strips_are_wide_and_less_high(
     tmp_path, monkeypatch, min_block_height, strip_height, expected_heights
 ):
-    monkeypatch.setattr(blocks, "MIN_BLOCK_HEIGHT", min_block_height)
+    monkeypatch.setattr(plan_reads_module, "MIN_BLOCK_HEIGHT", min_block_height)
     raster = _write(
         tmp_path / "strips.tif",
         _random_pixels(),
@@ -412,7 +412,7 @@ def test_blocks_in_strips_are_wide_and_less_high(
 
 def test_blocks_in_strips_are_never_higher_than_normal_blocks(rgb_raster, monkeypatch):
     # The images are only 20 pixels wide: 100 x 100 pixels would be 500 pixels high.
-    monkeypatch.setattr(blocks, "MIN_BLOCK_HEIGHT", 10)
+    monkeypatch.setattr(plan_reads_module, "MIN_BLOCK_HEIGHT", 10)
     windows = [(0, 0, 20, 20), (0, 90, 20, 20)]
     assert _get_shapes(_cut_windows(rgb_raster, windows)) == [(100, 20), (10, 20)]
 
@@ -437,8 +437,8 @@ def test_what_is_between_scattered_images_is_not_read(raster, request):
 
 
 def _count_sections(images, max_mb):
-    windows = blocks._get_windows(images)
-    return blocks._find_sections(windows, max_mb).nunique()
+    windows = plan_reads_module._get_windows(images)
+    return plan_reads_module._find_sections(windows, max_mb).nunique()
 
 
 @pytest.mark.parametrize(
@@ -628,7 +628,7 @@ def test_the_memory_limit_with_strips_and_dates(tmp_path, real_blocks, dates_in_
 
 def test_blocks_are_faster_than_one_by_one(tmp_path, monkeypatch):
     # 169 tiles of 256 pixels, overlapping by 75%. Blocks should be 5 to 15 times faster.
-    monkeypatch.setattr(blocks, "BLOCK_SIZE", 512)
+    monkeypatch.setattr(plan_reads_module, "BLOCK_SIZE", 512)
     raster = _write(tmp_path / "large.tif", _random_pixels(size=1024), compress="deflate")
     tiles = _cut(raster, tile_size=256, tile_overlap=0.75, scale_factor=0.8)
 

@@ -13,7 +13,8 @@ from shapely.geometry import box
 from canopyrs1.core.aoi.assign import assign_to_aois
 from canopyrs1.core.aoi.load import load_aois
 from canopyrs1.core.constants import Col
-from canopyrs1.core.loading import blocks, loader
+from canopyrs1.core.loading import plan_reads as plan_reads_module
+from canopyrs1.core.loading.plan_reads import Block, ImageToRead
 from canopyrs1.core.tables.imagery import Sources, Tiles
 from canopyrs1.core.tiling import write_tiles as write_tiles_module
 from canopyrs1.core.tiling.grid import grid_tiles
@@ -279,8 +280,8 @@ def test_sources_with_the_same_file_name(rgb_raster, tmp_path):
 
 @pytest.fixture
 def small_blocks(monkeypatch):
-    monkeypatch.setattr(blocks, "BLOCK_SIZE", 40)
-    monkeypatch.setattr(blocks, "MIN_BLOCK_HEIGHT", 40)
+    monkeypatch.setattr(plan_reads_module, "BLOCK_SIZE", 40)
+    monkeypatch.setattr(plan_reads_module, "MIN_BLOCK_HEIGHT", 40)
 
 
 @pytest.mark.parametrize("n_workers", [1, 8])
@@ -297,13 +298,13 @@ def test_overlapping_tiles_read_in_blocks(rgb_raster, tmp_path, small_blocks, n_
 
 def test_each_block_is_read_once(rgb_raster, tmp_path, small_blocks, monkeypatch):
     read_blocks = []
-    read_block = loader.read_block
+    read = Block.read
 
     def read_and_remember(block):
         read_blocks.append(block.window)
-        return read_block(block)
+        return read(block)
 
-    monkeypatch.setattr(loader, "read_block", read_and_remember)
+    monkeypatch.setattr(Block, "read", read_and_remember)
     write_tiles(_tiles(rgb_raster, tile_size=64, tile_overlap=0.75), tmp_path / "tiles")
     # The tiles cover 304 rows, in blocks of 40.
     assert len(read_blocks) == len(set(read_blocks)) == 8
@@ -322,11 +323,11 @@ def test_tiles_already_written_are_read_from_their_source(rgb_raster, tmp_path):
 def test_few_tiles_are_in_memory_when_writing_is_slow(rgb_raster, tmp_path, monkeypatch):
     arrays = []
     most_in_memory = []
-    assemble_image = loader.assemble_image
+    assemble = ImageToRead.assemble
     write_raster = write_tiles_module.write_raster
 
     def assemble_and_remember(*args):
-        pixels = assemble_image(*args)
+        pixels = assemble(*args)
         arrays.append(weakref.ref(pixels))
         return pixels
 
@@ -335,7 +336,7 @@ def test_few_tiles_are_in_memory_when_writing_is_slow(rgb_raster, tmp_path, monk
         most_in_memory.append(sum(array() is not None for array in arrays))
         return write_raster(*args, **options)
 
-    monkeypatch.setattr(loader, "assemble_image", assemble_and_remember)
+    monkeypatch.setattr(ImageToRead, "assemble", assemble_and_remember)
     monkeypatch.setattr(write_tiles_module, "write_raster", write_slowly)
     written = write_tiles(_tiles(rgb_raster, tile_size=16), tmp_path / "tiles", n_workers=2)
     assert len(written) == 256

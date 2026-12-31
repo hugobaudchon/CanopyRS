@@ -4,8 +4,14 @@ Tiles overlap: reading them one by one would read and resample the pixels they s
 each tile. Instead, each raster is cut into large blocks that don't overlap. Each block is read
 once, and each image is put together from the blocks it touches.
 
-``plan_reads`` finds the blocks, ``read_block`` reads one, and ``assemble_image`` puts an image
-together.
+``plan_reads`` decides what to read, in four steps:
+
+1. ``_get_windows`` finds where each image is in its raster;
+2. ``_find_sections`` splits the rasters that are too wide for the memory into sections;
+3. ``_make_blocks`` cuts each section into blocks;
+4. ``_order_images`` sorts the images, so that each block is needed for a short time only.
+
+Then ``Block.read`` reads a block, and ``ImageToRead.assemble`` puts an image together.
 """
 
 import math
@@ -38,6 +44,13 @@ MIN_BLOCK_HEIGHT = 256
 MAX_MB = 2048
 
 
+def _get_slices(part: Window, window: Window) -> tuple[slice, slice]:
+    """Return the rows and the columns of ``window`` where ``part`` is."""
+    top = part.row_off - window.row_off
+    left = part.col_off - window.col_off
+    return slice(top, top + part.height), slice(left, left + part.width)
+
+
 @dataclass(frozen=True, eq=False)
 class Block:
     """A part of a raster file, to read at once.
@@ -54,6 +67,14 @@ class Block:
     bands: tuple[int, ...]
     needs_alpha: bool
 
+    def read(self) -> np.ndarray:
+        """Return the pixels of the block: its bands, followed by the alpha band if it is needed and
+        the file has one. The file is only open for this block: keeping it open for the next ones
+        isn't faster, as blocks are large, and takes more memory."""
+        with open_raster(self.path) as src:
+            bands = get_bands_to_read(src, self.bands, self.needs_alpha)
+            return read_window(src, self.georef, bands)
+
 
 @dataclass(frozen=True, eq=False)
 class ImageToRead:
@@ -63,6 +84,18 @@ class ImageToRead:
     row: int
     window: Window
     blocks: list[Block]
+
+    def assemble(self, block_pixels: dict[Block, np.ndarray]) -> np.ndarray:
+        """Return the pixels of the image, copied from those of its blocks (see ``Block.read``)."""
+        first_block = block_pixels[self.blocks[0]]
+        shape = (len(first_block), self.window.height, self.window.width)
+        pixels = np.empty(shape, dtype=first_block.dtype)
+        for block in self.blocks:
+            shared = self.window.intersection(block.window)
+            image_rows, image_cols = _get_slices(shared, self.window)
+            block_rows, block_cols = _get_slices(shared, block.window)
+            pixels[:, image_rows, image_cols] = block_pixels[block][:, block_rows, block_cols]
+        return pixels
 
 
 # The columns of the table of windows (see _get_windows), which has a row per image.
@@ -76,7 +109,6 @@ _HEIGHT = "height"
 _WINDOW = "window"  # the four columns above, as a Window
 _BYTES_PER_ROW = "bytes_per_row"  # the memory taken by a row of its pixels
 _SECTION = "section"  # see _find_sections
-_FIRST_BLOCK = "first_block"
 
 # Images can share their blocks if they have the same values in these columns.
 _READ_TOGETHER = [Col.PATH, Col.BANDS, _NEEDS_ALPHA, _PIXEL_GRID]
@@ -220,6 +252,31 @@ def _make_blocks(windows: pd.DataFrame) -> list[tuple[Block, list[int]]]:
     return blocks
 
 
+def _order_images(
+    windows: pd.DataFrame,
+    blocks: list[tuple[Block, list[int]]],
+) -> list[ImageToRead]:
+    """Return the images of ``windows``, each with its blocks. They follow the order of ``blocks``,
+    so that each block is needed for a short time only. The rows of a tile, such as its dates, stay
+    together."""
+    # find the blocks of each image, and the number of its first one
+    blocks_of_image = defaultdict(list)
+    first_block_of_image = {}
+    for number, (block, image_rows) in enumerate(blocks):
+        for image_row in image_rows:
+            blocks_of_image[image_row].append(block)
+            first_block_of_image.setdefault(image_row, number)
+
+    # sort the images by the first block of their tile
+    first_blocks = pd.Series(first_block_of_image).reindex(windows.index)
+    first_blocks = first_blocks.groupby(windows[_ID]).transform("first")
+    image_rows = first_blocks.sort_values(kind="stable").index
+    return [
+        ImageToRead(image_row, window, blocks_of_image[image_row])
+        for image_row, window in windows.loc[image_rows, _WINDOW].items()
+    ]
+
+
 def plan_reads(images: Imagery, max_mb: float = MAX_MB) -> list[ImageToRead]:
     """Return the images of the table ``images``, in the order to read them, each with the blocks
     to put it together from. No pixel is read here.
@@ -235,57 +292,12 @@ def plan_reads(images: Imagery, max_mb: float = MAX_MB) -> list[ImageToRead]:
     Raises a ValueError if an image has no file."""
     if len(images) == 0:
         return []
+
     windows = _get_windows(images)
     windows[_SECTION] = _find_sections(windows, max_mb)
 
-    # cut each section of each raster into blocks
     blocks = []
-    for _, group in windows.groupby([*_READ_TOGETHER, _SECTION], sort=False):
-        blocks.extend(_make_blocks(group))
+    for _, section in windows.groupby([*_READ_TOGETHER, _SECTION], sort=False):
+        blocks.extend(_make_blocks(section))
 
-    # find the blocks of each image, and the number of its first one
-    blocks_of_image = defaultdict(list)
-    first_block = {}
-    for number, (block, image_rows) in enumerate(blocks):
-        for image_row in image_rows:
-            blocks_of_image[image_row].append(block)
-            first_block.setdefault(image_row, number)
-
-    # follow the order of the blocks, so that each is needed for a short time only. The rows of a
-    # tile, such as its dates, stay together
-    windows[_FIRST_BLOCK] = pd.Series(first_block)
-    windows[_FIRST_BLOCK] = windows.groupby(_ID)[_FIRST_BLOCK].transform("first")
-    windows = windows.sort_values(_FIRST_BLOCK, kind="stable")
-    return [
-        ImageToRead(image_row, window, blocks_of_image[image_row])
-        for image_row, window in windows[_WINDOW].items()
-    ]
-
-
-def read_block(block: Block) -> np.ndarray:
-    """Return the pixels of ``block``: its bands, followed by the alpha band if it is needed and the
-    file has one. The file is only open for this block: keeping it open for the next ones isn't
-    faster, as blocks are large, and takes more memory."""
-    with open_raster(block.path) as src:
-        bands = get_bands_to_read(src, block.bands, block.needs_alpha)
-        return read_window(src, block.georef, bands)
-
-
-def _get_slices(part: Window, window: Window) -> tuple[slice, slice]:
-    """Return the rows and the columns of ``window`` where ``part`` is."""
-    top = part.row_off - window.row_off
-    left = part.col_off - window.col_off
-    return slice(top, top + part.height), slice(left, left + part.width)
-
-
-def assemble_image(image: ImageToRead, block_pixels: dict[Block, np.ndarray]) -> np.ndarray:
-    """Return the pixels of ``image``, copied from those of its blocks (see ``read_block``)."""
-    first_block = block_pixels[image.blocks[0]]
-    shape = (len(first_block), image.window.height, image.window.width)
-    pixels = np.empty(shape, dtype=first_block.dtype)
-    for block in image.blocks:
-        shared = image.window.intersection(block.window)
-        image_rows, image_cols = _get_slices(shared, image.window)
-        block_rows, block_cols = _get_slices(shared, block.window)
-        pixels[:, image_rows, image_cols] = block_pixels[block][:, block_rows, block_cols]
-    return pixels
+    return _order_images(windows, blocks)

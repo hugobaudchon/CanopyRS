@@ -14,9 +14,10 @@ from shapely.geometry import box
 from canopyrs1.core.aoi.assign import assign_to_aois
 from canopyrs1.core.aoi.load import load_aois
 from canopyrs1.core.constants import Col
-from canopyrs1.core.loading import blocks, loader
-from canopyrs1.core.loading.blocks import plan_reads
+from canopyrs1.core.loading import loader
+from canopyrs1.core.loading import plan_reads as plan_reads_module
 from canopyrs1.core.loading.loader import ImageLoader
+from canopyrs1.core.loading.plan_reads import Block, ImageToRead, plan_reads
 from canopyrs1.core.loading.prepare_image import get_bands_to_read, prepare_image
 from canopyrs1.core.raster.read import read_window
 from canopyrs1.core.tables.imagery import Sources, Tiles
@@ -37,8 +38,8 @@ SKIP_HALF_EMPTY = {"ignore_black_white_alpha_tiles_threshold": 0.5}
 
 @pytest.fixture(autouse=True)
 def small_blocks(monkeypatch):
-    monkeypatch.setattr(blocks, "BLOCK_SIZE", 40)
-    monkeypatch.setattr(blocks, "MIN_BLOCK_HEIGHT", 40)
+    monkeypatch.setattr(plan_reads_module, "BLOCK_SIZE", 40)
+    monkeypatch.setattr(plan_reads_module, "MIN_BLOCK_HEIGHT", 40)
 
 
 def _cut(rasters, tile_size=64, tile_overlap=0.5, **options):
@@ -74,14 +75,14 @@ def _check_same_as_one_by_one(images, **options):
 def slow_reads(monkeypatch):
     """Make each block take 20 ms more to read, as on the cloud, and return the blocks read."""
     read_blocks = []
-    read_block = loader.read_block
+    read = Block.read
 
     def read_slowly(block):
         read_blocks.append(block)
         time.sleep(0.02)
-        return read_block(block)
+        return read(block)
 
-    monkeypatch.setattr(loader, "read_block", read_slowly)
+    monkeypatch.setattr(Block, "read", read_slowly)
     return read_blocks
 
 
@@ -175,18 +176,18 @@ def test_a_table_without_images(rgb_raster):
 # =============================================================================
 
 
-def _get_live_arrays(monkeypatch, function):
-    """Keep track of the arrays returned by a ``function`` of the loader, and return a function
-    counting those still in memory."""
+def _get_live_arrays(monkeypatch, owner, function):
+    """Keep track of the arrays returned by a ``function`` of the class ``owner``, and return a
+    function counting those still in memory."""
     arrays = []
-    original = getattr(loader, function)
+    original = getattr(owner, function)
 
     def keep_track(*args, **kwargs):
         pixels = original(*args, **kwargs)
         arrays.append(weakref.ref(pixels))
         return pixels
 
-    monkeypatch.setattr(loader, function, keep_track)
+    monkeypatch.setattr(owner, function, keep_track)
     return lambda: sum(array() is not None for array in arrays)
 
 
@@ -205,8 +206,8 @@ def test_rule_1_memory_is_limited(tmp_path, monkeypatch):
         transform=from_origin(0, 4000, 1, 1),
     ) as dst:
         dst.write(np.ones((3, 4000, 160), dtype=np.uint8))
-    count_blocks = _get_live_arrays(monkeypatch, "read_block")
-    count_images = _get_live_arrays(monkeypatch, "assemble_image")
+    count_blocks = _get_live_arrays(monkeypatch, Block, "read")
+    count_images = _get_live_arrays(monkeypatch, ImageToRead, "assemble")
     images = ImageLoader(
         _cut(raster, tile_size=40, tile_overlap=0),
         n_reading_threads=2,
@@ -240,14 +241,14 @@ def test_rule_3_images_always_come_in_the_same_order(rgb_raster, monkeypatch):
     tiles = _cut(rgb_raster, tile_overlap=0.75)
     expected = [image.row for image in plan_reads(tiles)]
     rng = np.random.default_rng(0)
-    for function in ("read_block", "assemble_image"):
-        original = getattr(loader, function)
+    for owner, function in [(Block, "read"), (ImageToRead, "assemble")]:
+        original = getattr(owner, function)
 
         def take_a_random_time(*args, original=original):
             time.sleep(rng.uniform(0, 0.005))
             return original(*args)
 
-        monkeypatch.setattr(loader, function, take_a_random_time)
+        monkeypatch.setattr(owner, function, take_a_random_time)
     for _ in range(3):
         assert [row for row, _ in ImageLoader(tiles)] == expected
 
@@ -256,10 +257,13 @@ def _count_loader_threads():
     return sum("ThreadPoolExecutor" in thread.name for thread in threading.enumerate())
 
 
-@pytest.mark.parametrize("function", ["read_block", "assemble_image", "prepare_image"])
+@pytest.mark.parametrize(
+    "owner, function",
+    [(Block, "read"), (ImageToRead, "assemble"), (loader, "prepare_image")],
+)
 @pytest.mark.parametrize("failing_call", [1, 5])
-def test_rule_4_an_error_stops_the_loop(rgb_raster, monkeypatch, function, failing_call):
-    original = getattr(loader, function)
+def test_rule_4_an_error_stops_the_loop(rgb_raster, monkeypatch, owner, function, failing_call):
+    original = getattr(owner, function)
     calls = []
 
     def fail_once(*args):
@@ -268,7 +272,7 @@ def test_rule_4_an_error_stops_the_loop(rgb_raster, monkeypatch, function, faili
             raise OSError("the cloud is down")
         return original(*args)
 
-    monkeypatch.setattr(loader, function, fail_once)
+    monkeypatch.setattr(owner, function, fail_once)
     with pytest.raises(OSError, match="the cloud is down"):
         list(ImageLoader(_cut(rgb_raster)))
     assert _count_loader_threads() == 0
@@ -308,13 +312,13 @@ def test_only_the_files_being_read_are_open(tiles_dir, monkeypatch, opened_files
     for number in range(2, 40):
         shutil.copy(tiles_dir / "tile_0.tif", tiles_dir / f"tile_{number}.tif")
     n_open = []
-    read_window = blocks.read_window
+    read_window = plan_reads_module.read_window
 
     def count_open_files(*args):
         n_open.append(sum(not file.closed for file in opened_files))
         return read_window(*args)
 
-    monkeypatch.setattr(blocks, "read_window", count_open_files)
+    monkeypatch.setattr(plan_reads_module, "read_window", count_open_files)
     list(ImageLoader(Tiles.from_image_dir(tiles_dir), n_reading_threads=4))
     assert len(n_open) == 40
     assert max(n_open) <= 4
@@ -333,18 +337,21 @@ def test_the_pixels_are_right_from_a_busy_server(rgb_raster, busy_server):
 # =============================================================================
 
 
-def test_threads_read_at_the_same_time(rgb_raster, slow_reads, monkeypatch):
-    # 256 rows in blocks of 10: 26 reads of 20 ms, so 0.5 s one after the other.
-    monkeypatch.setattr(blocks, "BLOCK_SIZE", 10)
-    monkeypatch.setattr(blocks, "MIN_BLOCK_HEIGHT", 10)
-    tiles = _cut(rgb_raster, tile_overlap=0)
-    durations = {}
-    for n_threads in (1, 8):
-        start = time.perf_counter()
-        list(ImageLoader(tiles, n_reading_threads=n_threads))
-        durations[n_threads] = time.perf_counter() - start
-    assert len(slow_reads) == 2 * 26
-    assert durations[8] < durations[1] / 2
+def test_threads_read_at_the_same_time(rgb_raster, monkeypatch):
+    # 256 rows in blocks of 32: 8 blocks. Each read waits until all 8 have started, so it fails
+    # after 10 s if they aren't read at the same time.
+    monkeypatch.setattr(plan_reads_module, "BLOCK_SIZE", 32)
+    monkeypatch.setattr(plan_reads_module, "MIN_BLOCK_HEIGHT", 32)
+    all_started = threading.Barrier(8)
+    read = Block.read
+
+    def read_with_the_others(block):
+        all_started.wait(timeout=10)
+        return read(block)
+
+    monkeypatch.setattr(Block, "read", read_with_the_others)
+    images = ImageLoader(_cut(rgb_raster, tile_overlap=0), n_reading_threads=8)
+    assert len(list(images)) == 16
 
 
 def test_the_next_images_are_loaded_while_the_model_works(rgb_raster, slow_reads):
