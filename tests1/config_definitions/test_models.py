@@ -110,6 +110,39 @@ def test_a_model_or_a_setting_that_does_not_exist(settings, message):
         CounterConfig.from_settings(settings)
 
 
+def test_two_configs_with_the_same_model_name():
+    class FlowerConfig(ModelConfig):
+        pass
+
+    class RoseConfig(FlowerConfig):
+        model: Literal["rose"] = "rose"
+
+    class WildRoseConfig(FlowerConfig):
+        model: Literal["rose"] = "rose"
+
+    expected = "Two configs have the model 'rose': .*RoseConfig and .*WildRoseConfig"
+    with pytest.raises(ValueError, match=expected):
+        FlowerConfig.from_settings({"model": "rose"})
+
+
+def test_a_config_defined_again_replaces_the_first_one():
+    class FlowerConfig(ModelConfig):
+        pass
+
+    def define_rose(default_petals):
+        """Define the config, as a notebook cell does each time it runs."""
+
+        class RoseConfig(FlowerConfig):
+            model: Literal["rose"] = "rose"
+            n_petals: int = default_petals
+
+        return RoseConfig
+
+    first, second = define_rose(5), define_rose(40)
+    assert first is not second
+    assert FlowerConfig.from_settings({"model": "rose"}).n_petals == 40
+
+
 def test_loading_a_file(tmp_path):
     (tmp_path / "counter.yaml").write_text("model: big\nbatch_size: 2\n")
     config = CounterConfig.load(tmp_path / "counter.yaml")

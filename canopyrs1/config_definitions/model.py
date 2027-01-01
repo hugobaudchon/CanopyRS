@@ -10,6 +10,19 @@ from canopyrs1.config_definitions.base import BaseConfig, did_you_mean
 from canopyrs1.core.constants import Modality
 
 
+def _check_same_config(model: str, first: type, second: type) -> None:
+    """Raise a ValueError if ``first`` and ``second``, the configs of the same ``model``, are two
+    different classes. A notebook cell that runs again defines the same class again, which is
+    fine."""
+    first_name = f"{first.__module__}.{first.__qualname__}"
+    second_name = f"{second.__module__}.{second.__qualname__}"
+    if first_name != second_name:
+        raise ValueError(
+            f"Two configs have the model {model!r}: {first_name} and {second_name}. Give one of "
+            "them another name"
+        )
+
+
 class ModelConfig(BaseConfig):
     """The settings that every model has: what the model is, and how to run it. How to train it is
     in a config of its own.
@@ -47,11 +60,17 @@ class ModelConfig(BaseConfig):
     @classmethod
     def get_config_classes(cls) -> dict[str, type[Self]]:
         """Return the config class of each model, by the name of the model. For the config of a
-        task, these are all the models of the task."""
-        name = cls.get_model_name()
-        classes = {} if name is None else {name: cls}
+        task, these are all the models of the task. Raises a ValueError if two of them have the same
+        name."""
+        classes = {}
+        if cls.get_model_name() is not None:
+            classes[cls.get_model_name()] = cls
+
         for subclass in cls.__subclasses__():
-            classes.update(subclass.get_config_classes())
+            for model, config_class in subclass.get_config_classes().items():
+                if model in classes:
+                    _check_same_config(model, classes[model], config_class)
+                classes[model] = config_class
         return classes
 
     @classmethod
