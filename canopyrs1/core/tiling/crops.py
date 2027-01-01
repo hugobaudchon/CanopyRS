@@ -18,7 +18,11 @@ from canopyrs1.core.geometry.georef import Georef, crs_to_pixel, get_pixel_footp
 from canopyrs1.core.geometry.shapes import get_largest_part
 from canopyrs1.core.tables.imagery import Crops, Sources, Tiles
 from canopyrs1.core.tables.objects import OBJECT_ROW, TILE_ROW, Objects
-from canopyrs1.core.tiling.grid import get_pixel_grids, get_window_on_grid
+from canopyrs1.core.tiling.grid import (
+    get_pixel_grids,
+    get_resolution_columns,
+    get_window_on_grid,
+)
 
 # A column only used while cutting the crops: it is in none of the tables returned.
 _SHARE_INSIDE = "share_inside"
@@ -131,9 +135,11 @@ def _cut_from_sources(
     windows: list[Georef],
     sources: Sources,
     grids: list[Georef],
+    resolutions: pd.DataFrame,
 ) -> gpd.GeoDataFrame:
     """Return ``rows`` with the georef of their crop and the file it is cut from: the ground of
-    each row's window, on the row's source and its pixel grid in ``grids``."""
+    each row's window, on the row's source and its pixel grid in ``grids``. They also get the
+    columns of ``resolutions``, which has a row per source."""
     source_ids = pd.Index(sources.df[Col.SOURCE_ID])
     source_rows = source_ids.get_indexer(rows[Col.SOURCE_ID])
     georefs = []
@@ -143,6 +149,10 @@ def _cut_from_sources(
     rows = rows.copy()
     rows[Col.GEOREF] = georefs
     rows[Col.SOURCE_PATH] = sources.get_disk_paths().iloc[source_rows].to_list()
+
+    # replace the resolution of the tiles by that of the crops
+    for column in resolutions:
+        rows[column] = resolutions[column].iloc[source_rows].to_list()
     return rows
 
 
@@ -167,7 +177,8 @@ def object_crops(
     Each crop is centred on its object (on its largest part, if it has several). It has one row
     per source its object is seen on (see ``Objects.match_tile_rows``). These rows share its
     ``crop_id``: as for tiles, they are the same ground in whole pixels of each source. A crop is
-    cut from the source files, so it can reach past the edges of the tile.
+    cut from the source files, so it can reach past the edges of the tile. It keeps the
+    ``ground_resolution`` or ``scale_factor`` it was cut at, if one was given.
 
     - ``objects``, ``tiles``: the objects to cut crops around, and the tiles they are on.
     - ``sources``: the sources the tiles were cut from. None for tiles without a ``source_id``,
@@ -230,7 +241,8 @@ def object_crops(
             )
             windows.append(window)
 
-        rows = _cut_from_sources(rows, windows, group_sources, grids)
+        resolutions = get_resolution_columns(group_sources, ground_resolution, scale_factor)
+        rows = _cut_from_sources(rows, windows, group_sources, grids, resolutions)
         rows[_SHARE_INSIDE] = _share_inside(shapes, main_grid)
         cut_groups.append(rows)
     crop_rows = pd.concat(cut_groups).sort_index()  # back in the objects' order
@@ -240,7 +252,12 @@ def object_crops(
 
     # build the crops, numbered from 0, and give each object its crop
     crop_ids, kept_objects = pd.factorize(crop_rows[OBJECT_ROW])
-    columns = {Col.CROP_ID: crop_ids, Col.BANDS: crop_rows[Col.BANDS].to_list()}
+    columns = {
+        Col.CROP_ID: crop_ids,
+        Col.BANDS: crop_rows[Col.BANDS].to_list(),
+        Col.GROUND_RESOLUTION: crop_rows[Col.GROUND_RESOLUTION].to_list(),
+        Col.SCALE_FACTOR: crop_rows[Col.SCALE_FACTOR].to_list(),
+    }
     if sources is not None:
         columns[Col.SOURCE_ID] = crop_rows[Col.SOURCE_ID].to_list()
     crops = Crops.build(

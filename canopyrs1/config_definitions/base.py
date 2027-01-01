@@ -86,6 +86,16 @@ class BaseConfig(BaseModel):
             raise ValueError(f"unknown settings: {', '.join(with_hints)}")
         return settings
 
+    def __setattr__(self, name: str, value: object) -> None:
+        # put the previous value back if the new one is refused: pydantic doesn't, when the value is
+        # only wrong together with another setting
+        previous = dict(self.__dict__)
+        try:
+            super().__setattr__(name, value)
+        except ValidationError:
+            self.__dict__.update(previous)
+            raise
+
     @classmethod
     def load(cls, name_or_path: PathLike) -> Self:
         """Return the config of a preset (see ``list_presets``) or of a YAML file. Raises a

@@ -35,6 +35,11 @@ from canopyrs1.core.raster.resampling import get_resampled_georef
 from canopyrs1.core.tables.imagery import Sources, Tiles
 
 
+def get_tile_step(tile_size: int, tile_overlap: float) -> int:
+    """Return how many pixels after a tile the next one starts."""
+    return int((1 - tile_overlap) * tile_size)
+
+
 def _tile_windows(
     main_grid: Georef,
     area: BaseGeometry,
@@ -201,6 +206,17 @@ def get_pixel_grids(
     return grids, footprints
 
 
+def get_resolution_columns(
+    sources: Sources,
+    ground_resolution: float | Sequence[float] | None,
+    scale_factor: float | None,
+) -> pd.DataFrame:
+    """Return the ``ground_resolution`` and ``scale_factor`` columns of the images cut from each of
+    ``sources``, with a row per source. A value is missing if it wasn't asked for."""
+    columns = {Col.GROUND_RESOLUTION: ground_resolution, Col.SCALE_FACTOR: scale_factor}
+    return pd.DataFrame(columns, index=range(len(sources))).astype(float)
+
+
 def get_window_on_grid(window: Georef, grid: Georef) -> Georef:
     """Return the ground of ``window``, a window of the main grid, as the closest whole pixels of
     ``grid``. Its edges are at most a pixel away from those of ``window``."""
@@ -337,7 +353,7 @@ def grid_tiles(
       source;
     - ``skip_conditions`` has a condition that ``should_skip`` doesn't know."""
     # check the sizes
-    step = int((1 - tile_overlap) * tile_size)
+    step = get_tile_step(tile_size, tile_overlap)
     if tile_size < 1 or tile_overlap < 0 or step < 1:
         raise ValueError(
             f"Tile windows need a tile_size of at least 1 and a tile_overlap from 0 to under 1, "
@@ -360,15 +376,9 @@ def grid_tiles(
     area = source_footprints.union_all() if cover_all_sources else source_footprints[main_source]
     tile_windows = _tile_windows(grids[main_source], area, tile_size, step)
 
-    # the settings that the tiles of each source keep
-    settings = pd.DataFrame(
-        {
-            Col.SKIP_CONDITIONS: conditions_per_source,
-            Col.GROUND_RESOLUTION: ground_resolution,
-            Col.SCALE_FACTOR: scale_factor,
-        }
-    )
-    settings = settings.astype({Col.GROUND_RESOLUTION: float, Col.SCALE_FACTOR: float})
+    # put together what the tiles of each source keep: their resolution and skip conditions
+    settings = get_resolution_columns(sources, ground_resolution, scale_factor)
+    settings[Col.SKIP_CONDITIONS] = conditions_per_source
 
     # a row per tile window and source covering it
     return _tiles_of_windows(tile_windows, sources, grids, source_footprints, settings)

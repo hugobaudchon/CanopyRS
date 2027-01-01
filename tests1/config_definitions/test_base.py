@@ -1,6 +1,6 @@
 import pytest
 import yaml
-from pydantic import ValidationError
+from pydantic import ValidationError, model_validator
 
 from canopyrs1.config_definitions import base
 from canopyrs1.config_definitions.base import BaseConfig, find_config_file, list_presets
@@ -14,6 +14,12 @@ class TreeConfig(BaseConfig):
     """How high the tree is, in metres."""
     branch_lengths: tuple[int, ...] = (1, 2)
     notes: str | None = None
+
+    @model_validator(mode="after")
+    def _check_moss(self):
+        if self.species == "moss" and self.height > 1:
+            raise ValueError("moss is never this high")
+        return self
 
 
 @pytest.fixture
@@ -162,6 +168,13 @@ def test_settings_are_checked_when_they_are_changed():
     assert config.height == 15.0
     with pytest.raises(ValueError, match="heigth"):
         config.heigth = 20
+
+
+def test_a_change_refused_because_of_another_setting_is_undone():
+    config = TreeConfig(species="moss", height=0.5)
+    with pytest.raises(ValidationError, match="never this high"):
+        config.height = 15
+    assert config == TreeConfig(species="moss", height=0.5)
 
 
 def test_one_error_for_all_the_unknown_settings():

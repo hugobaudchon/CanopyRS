@@ -1,3 +1,5 @@
+import warnings
+
 import numpy as np
 import pytest
 
@@ -78,6 +80,53 @@ def test_levels_of_a_raster_in_degrees(unprojected_raster):
     fine = tiles.df.geometry[tiles.df[Col.GROUND_RESOLUTION].isna()].union_all()
     coarse = tiles.df.geometry[tiles.df[Col.GROUND_RESOLUTION].notna()].union_all()
     assert fine.intersection(coarse).area > 0.95 * min(fine.area, coarse.area)
+
+
+def _get_corners(tiles, ground_resolution):
+    """Return the top-left corner of each tile of a level."""
+    is_in_level = tiles.df[Col.GROUND_RESOLUTION] == ground_resolution
+    georefs = tiles.df[Col.GEOREF][is_in_level]
+    return {(georef["transform"][2], georef["transform"][5]) for georef in georefs}
+
+
+@pytest.mark.parametrize("tile_size, tile_overlap", [(64, 0), (64, 0.5), (60, 0.75), (57, 0.6)])
+def test_the_levels_line_up(rgb_raster, tile_size, tile_overlap):
+    resolutions = [0.5, 1.0, 2.0]
+    levels = [TileLevel(tile_size, tile_overlap, resolution) for resolution in resolutions]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        tiles = grid_levels(Sources.from_paths(rgb_raster), levels)
+    # Every coarse tile starts where a tile of the next finer level does.
+    assert _get_corners(tiles, 2.0) <= _get_corners(tiles, 1.0) <= _get_corners(tiles, 0.5)
+
+
+@pytest.mark.parametrize("scale_factor", [1.0, 0.5])
+def test_no_warning_for_a_single_level(rgb_raster, scale_factor):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        level = TileLevel(tile_size=100, tile_overlap=0.3, scale_factor=scale_factor)
+        grid_levels(Sources.from_paths(rgb_raster), [level])
+
+
+@pytest.mark.parametrize(
+    "fine, coarse",
+    [
+        (TileLevel(64, 0.5, 1.0), TileLevel(64, 0.5, 1.5)),
+        (TileLevel(64, 0.5, 1.0), TileLevel(50, 0.5, 2.0)),
+        (TileLevel(64, 0.5, 1.0), TileLevel(64, 0.25, 1.0)),
+        (TileLevel(64, 0.5), TileLevel(64, 0.5, scale_factor=0.4)),
+    ],
+)
+def test_a_warning_if_the_levels_do_not_line_up(rgb_raster, fine, coarse):
+    with pytest.warns(UserWarning, match="don't line up"):
+        tiles = grid_levels(Sources.from_paths(rgb_raster), [fine, coarse])
+    assert len(tiles) > 0
+
+
+def test_a_warning_if_the_levels_are_not_in_the_same_crs(unprojected_raster):
+    levels = [TileLevel(tile_size=128), COARSE]
+    with pytest.warns(UserWarning, match="don't line up"):
+        grid_levels(Sources.from_paths(unprojected_raster), levels)
 
 
 def test_the_loader_reads_all_the_levels(rgb_raster):

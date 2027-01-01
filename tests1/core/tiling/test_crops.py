@@ -133,6 +133,23 @@ def test_a_scale_factor(rgb_raster):
     assert crops.df[Col.GEOREF][0]["transform"] == pytest.approx([2.0, 0.0, 68.0, 0.0, -2.0, 134.0])
 
 
+@pytest.mark.parametrize(
+    "settings",
+    [{}, {"ground_resolution": 2.0}, {"scale_factor": 0.5}],
+)
+def test_crops_keep_the_resolution_they_were_cut_at_as_tiles_do(rgb_raster, settings):
+    sources = Sources.from_paths(rgb_raster)
+    objects, _ = _on_source(rgb_raster, [BOX, BOX])
+    tiles = grid_tiles(sources, tile_size=256, **settings)
+    # The tiles the objects were found on have another resolution: the crops don't keep that one.
+    other_tiles = grid_tiles(sources, tile_size=64, ground_resolution=4.0)
+    crops, _ = object_crops(objects, other_tiles, sources, tile_size=32, **settings)
+    for column in (Col.GROUND_RESOLUTION, Col.SCALE_FACTOR):
+        expected = settings.get(column, np.nan)
+        np.testing.assert_array_equal(tiles.df[column], [expected] * len(tiles))
+        np.testing.assert_array_equal(crops.df[column], [expected] * 2)
+
+
 def test_objects_in_lat_lon_on_a_source_in_lat_lon(unprojected_raster):
     # The raster's top-left corner is at 73.6 W, 45.5 N, with pixels of 1e-5 degrees.
     tiles = Tiles.from_paths(unprojected_raster)
@@ -235,6 +252,7 @@ def test_crops_of_objects_on_tiles_without_a_source(tiles_dir):
     # Each crop is read from its object's tile, past the tile's edges where it reaches them.
     assert list(crops.df[Col.SOURCE_PATH]) == list(tiles.df[Col.PATH][[1, 0]])
     assert Col.SOURCE_ID not in crops.df.columns  # tiles from a folder have no source
+    assert crops.df[Col.GROUND_RESOLUTION].isna().all()
     assert [path.rsplit("/", 1)[-1] for path in crops.get_disk_paths()] == [
         "tile_1.tif",
         "tile_0.tif",
@@ -305,6 +323,13 @@ def test_a_crop_has_a_row_per_source_of_its_tile(rgb_raster, tmp_path):
     assert crops.df.geometry[1].equals(box(68, 68, 132, 132))
     # One crop per object.
     assert list(cropped_objects.df[Col.CROP_ID]) == [0, 1]
+
+
+def test_crops_keep_the_resolution_of_each_source(rgb_raster, tmp_path):
+    objects, tiles, sources = _on_two_dates(rgb_raster, tmp_path)
+    crops, _ = object_crops(objects, tiles, sources, tile_size=64, ground_resolution=[1.0, 2.0])
+    assert list(crops.df[Col.GROUND_RESOLUTION]) == [1.0, 2.0, 1.0, 2.0]
+    assert crops.df[Col.SCALE_FACTOR].isna().all()
 
 
 def test_an_object_with_a_timestamp_is_cropped_at_its_date(rgb_raster, tmp_path):
